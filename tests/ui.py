@@ -51,6 +51,24 @@ with sync_playwright() as pw:
     p.click("#applyRgb")
     expect(p.locator("#rgbStatus")).to_contain_text("подтвердил")
     assert p.evaluate('events.filter(m=>m.type==="rgbApply").at(-1).colors')==[[0x8c74d9],[0x46c6b2,0x46c6b2]]
+    def check_frame(colors):
+        p.wait_for_function('expected => JSON.stringify(events.filter(m=>m.type==="rgbApply").at(-1).colors)===JSON.stringify(expected)',arg=colors)
+    # Both headers follow the same group until one gets a direct colour.
+    p.select_option('[data-map="1"][data-index="1"]',"0")
+    p.fill('[data-output="1"][data-index="1"]',"#ff0000")
+    expect(p.locator('[data-map="1"][data-index="1"]')).to_have_value("custom")
+    check_frame([[0x8c74d9],[0x46c6b2,0xd90000]])
+    p.fill("#color","#0000ff")
+    check_frame([[0x8c74d9],[0xd9,0xd90000]])
+    p.click('[data-toggle="sync"]')
+    check_frame([[0xd9],[0xd9,0xd9]])
+    p.click('[data-toggle="sync"]')
+    check_frame([[0x8c74d9],[0xd9,0xd90000]])
+    p.click('.zoneList [data-zone="2"]')
+    expect(p.locator(".groupHint")).to_contain_text("Только схема")
+    p.click('.zoneList [data-zone="0"]')
+    expect(p.locator(".groupHint")).to_contain_text("ARGB Header")
+    assert p.evaluate("bindOutputs([...rgb.devices].reverse())[0]")==[0,"#ff0000"]
     p.click('[data-toggle="light"]')
     expect(p.locator("#effect")).to_have_text("Выключено")
     p.wait_for_timeout(300)

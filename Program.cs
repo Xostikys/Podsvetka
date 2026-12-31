@@ -46,7 +46,7 @@ internal sealed partial class Dashboard : Form
 
     public Dashboard()
     {
-        Text = "Podsvetka 0.3.1";
+        Text = "Podsvetka 0.3.2";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(980, 680);

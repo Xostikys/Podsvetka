@@ -820,3 +820,17 @@ p + h2 {
     max-width: 40%;
   }
 }
+.outputRow {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.outputRow span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.groupHint {
+  overflow-wrap: anywhere;
+}
+.groupHint:empty {
+  display: none;
+}

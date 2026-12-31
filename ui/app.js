@@ -87,7 +87,7 @@ function lightView() {
     <div class="row"><span class="muted">Эффект</span><strong id="effect"></strong></div>
     ${
       page === 0
-        ? `<div class="palette">${zones.map((name, i) => `<button style="background:${prefs.colors[i]}" data-zone="${i}" title="${name}" aria-label="${name}"></button>`).join("")}</div>
+        ? `<div class="palette">${zones.map((name, i) => `<button style="background:${outputColor(i)}" data-zone="${i}" title="${name}" aria-label="${name}"></button>`).join("")}</div>
       ${range("brightness", "Яркость", 0, 100, "%")}
       ${live ? '<p id="rgbStatus"></p>' : ""}
       <button class="wide" data-page="2">Настроить подсветку ${icon("chevron-right", 16)}</button>`
@@ -113,7 +113,7 @@ function paintLight() {
     lightReason() ? 0 : prefs.brightness / 100,
   );
   $(".stage").className = "stage fx" + prefs.effect;
-  all(".zone").forEach((g) => (g.style.color = prefs.colors[g.dataset.zone]));
+  all(".zone").forEach((g) => (g.style.color = outputColor(+g.dataset.zone)));
 }
 function range(key, text, min, max, unit) {
   const v = (key === "brightness" ? prefs : current())[key];
@@ -126,10 +126,12 @@ function check(key, title, value) {
 function lighting() {
   return `${live ? hardwareLights() : ""}<div class="split">${lightView()}<article>
     <div class="row"><h2>Зоны RGB</h2><small>${live && rgb.enabled ? "OPENRGB" : "ПРЕДПРОСМОТР"}</small></div>
-    <div class="zoneList">${zones.map((name, i) => `<button class="${zone === i ? "selected" : ""}" data-zone="${i}">${dot(prefs.colors[i])}${name}</button>`).join("")}</div>
-    <div class="row setting">Цвет зоны<input type="color" aria-label="Цвет зоны" value="${prefs.colors[zone]}" id="color"></div>
+    <div class="zoneList">${zones.map((name, i) => `<button class="${zone === i ? "selected" : ""}" data-zone="${i}">${dot(outputColor(i))}${name}</button>`).join("")}</div>
+    <p class="groupHint">${groupHint()}</p>
+    <div class="row setting">${prefs.sync ? "Общий цвет" : "Цвет группы"}<input type="color" aria-label="Цвет зоны" value="${outputColor(zone)}" id="color"></div>
     ${check("sync", "Синхронизация зон", prefs.sync)}
     <div class="row setting">Эффект<select id="fx">${effects.map((e, i) => `<option value="${i}" ${i === prefs.effect ? "selected" : ""}>${e}</option>`).join("")}</select></div>
+    <p id="spectrumHint" ${prefs.effect === 2 ? "" : "hidden"}>«Спектр» заменяет выбранные цвета на устройствах Direct. Для раздельных цветов выберите «Статичный».</p>
     ${range("brightness", "Яркость", 0, 100, "%")}
     ${check("night", "Выключать с 23:00 до 07:00", prefs.night)}
     ${check("fullscreen", "Выключать в полном экране", prefs.fullscreen)}
@@ -562,7 +564,7 @@ function toggleKey(k) {
   } else if (Object.hasOwn(prefs, k)) {
     if (k === "night" || k === "fullscreen") manualLight = false;
     prefs[k] = !prefs[k];
-    if (k === "sync" && prefs.sync) prefs.colors.fill(prefs.colors[zone]);
+    if (k === "sync" && prefs.sync) prefs.sharedColor = prefs.colors[zone];
   } else current()[k] = !current()[k];
   save();
   render();
@@ -621,13 +623,20 @@ document.addEventListener("input", ({ target: b }) => {
     b.parentNode.querySelector("output").textContent = b.value + b.dataset.unit;
     if ($("#curve")) curve();
   } else if (b.id === "color") {
-    prefs.colors[zone] = b.value;
-    if (prefs.sync) prefs.colors.fill(b.value);
+    if (prefs.sync) prefs.sharedColor = b.value;
+    else prefs.colors[zone] = b.value;
+    all("[data-output]").forEach((el) => {
+      el.value = outputColor(
+        rgb.mappings[+el.dataset.output][+el.dataset.index],
+      );
+    });
     all(".zoneList i").forEach(
-      (el, i) => (el.style.background = prefs.colors[i]),
+      (el, i) => (el.style.background = outputColor(i)),
     );
-  } else if (b.id === "fx") prefs.effect = +b.value;
-  else if (b.id === "fault") fault = +b.value;
+  } else if (b.id === "fx") {
+    prefs.effect = +b.value;
+    $("#spectrumHint").hidden = prefs.effect !== 2;
+  } else if (b.id === "fault") fault = +b.value;
   else return;
   save();
   paintLight();

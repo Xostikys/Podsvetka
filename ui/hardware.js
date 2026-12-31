@@ -33,6 +33,57 @@ function zoneIndex(kind, name) {
     return 0;
   return { 0: 4, 1: 2, 2: 3, 3: 1, 4: 0, 15: 0 }[kind] ?? 5;
 }
+// A binding is either a schematic group index or an independent RGB colour.
+// Do not persist SDK indices, device selection or ambiguous device identities.
+function bindOutputs(devices) {
+  const keys = devices.map((d) =>
+    JSON.stringify([d.kind, d.name, d.mode, d.zones]),
+  );
+  rgb.keys = keys.map((k) =>
+    keys.indexOf(k) === keys.lastIndexOf(k) ? k : null,
+  );
+  return devices.map((d, i) => {
+    const saved = rgb.keys[i] && prefs.outputs?.[rgb.keys[i]];
+    return d.zones.map((z, j) => {
+      const v = saved?.[j];
+      if (
+        (Number.isInteger(v) && v >= 0 && v < zones.length) ||
+        (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v))
+      )
+        return v;
+      return zoneIndex(d.kind, z.name);
+    });
+  });
+}
+function outputColor(binding) {
+  if (prefs.sync) return prefs.sharedColor ?? prefs.colors[0];
+  return typeof binding === "string" ? binding : prefs.colors[binding];
+}
+function setBinding(i, j, value) {
+  rgb.mappings[i][j] = value;
+  if (rgb.keys[i]) {
+    prefs.outputs ??= {};
+    prefs.outputs[rgb.keys[i]] = rgb.mappings[i];
+    save();
+  }
+  render();
+  rgbFrame();
+}
+function groupHint() {
+  if (!live || !rgb.devices.length) return "";
+  if (prefs.sync)
+    return "Общий цвет для всех выбранных выходов. Отключите синхронизацию, чтобы вернуть отдельные цвета.";
+  const targets = [];
+  rgb.devices.forEach((d, i) => {
+    if (rgb.selected[i])
+      d.zones.forEach((z, j) => {
+        if (rgb.mappings[i][j] === zone) targets.push(d.name + " · " + z.name);
+      });
+  });
+  return targets.length
+    ? escapeHtml(targets.join(", "))
+    : "Только схема. Назначьте эту группу выходу OpenRGB выше.";
+}
 function hardwareMessage(data) {
   if (!live) return;
   switch (data.type) {
@@ -70,9 +121,7 @@ function hardwareMessage(data) {
       retryUntil = 0;
       rgb.busy = false;
       rgb.devices = data.devices;
-      rgb.mappings = data.devices.map((d) =>
-        d.zones.map((z) => zoneIndex(d.kind, z.name)),
-      );
+      rgb.mappings = bindOutputs(data.devices);
       rgb.selected = data.devices.map((d) => d.zones.length > 0);
       rgb.status = !rgb.devices.length
         ? "OpenRGB подключён, устройства не найдены."
@@ -169,14 +218,15 @@ function hardwareLights() {
       !d.zones.length
         ? "<p>Нет доступных светодиодов или совместимого режима</p>"
         : d.zones
-            .map(
-              (
-                z,
-                j,
-              ) => `<label class="row"><span>${escapeHtml(z.name)} · ${z.count} LED</span>
-      <select aria-label="Зона ${i + 1}.${j + 1}" data-map="${i}" data-index="${j}" ${rgb.enabled || !rgb.selected[i] ? "disabled" : ""}>
-      ${zones.map((name, k) => `<option value="${k}" ${rgb.mappings[i][j] === k ? "selected" : ""}>${name}</option>`).join("")}</select></label>`,
-            )
+            .map((z, j) => {
+              const binding = rgb.mappings[i][j];
+              const disabled = prefs.sync || !rgb.selected[i] ? "disabled" : "";
+              return `<div class="row outputRow"><span>${escapeHtml(z.name)} · ${z.count} LED</span>
+      <select aria-label="Зона ${i + 1}.${j + 1}" data-map="${i}" data-index="${j}" ${disabled}>
+      <option value="custom" ${typeof binding === "string" ? "selected" : ""}>Свой цвет</option>
+      ${zones.map((name, k) => `<option value="${k}" ${binding === k ? "selected" : ""}>${name}</option>`).join("")}</select>
+      <input type="color" aria-label="Цвет выхода ${i + 1}.${j + 1}" data-output="${i}" data-index="${j}" value="${outputColor(binding)}" ${disabled}></div>`;
+            })
             .join("")
     }
     </div>`,
@@ -187,6 +237,7 @@ function hardwareLights() {
     <p id="rgbStatus" role="status"></p>
     ${!controls && !rgb.busy ? (packages.rgb ? '<button class="wide" id="startRgb">Запустить OpenRGB с локальным сервером</button>' : '<button class="wide" data-components>Установить OpenRGB</button>') : ""}
     <p id="lightWarn"></p>
+    ${controls ? `<p>${prefs.sync ? "Для отдельных цветов отключите синхронизацию зон ниже." : "Нажмите цвет справа от выхода, чтобы задать ему свой цвет. Выберите группу в списке, чтобы вернуть связь со схемой."} Один выход управляет всеми подключёнными к нему светодиодами вместе.</p>` : ""}
     ${controls || "<p>Если OpenRGB уже запущен, включите в нём SDK Server → Start Server. Проверьте обнаруженные устройства и подключение хаба.</p>"}
     ${
       controls
@@ -242,7 +293,10 @@ function rgbFrame() {
     return;
   }
   const level = lightReason() ? 0 : prefs.brightness / 100;
-  const key = JSON.stringify([level, prefs.effect, prefs.colors]);
+  const outputs = rgb.mappings.map((map, i) =>
+    rgb.selected[i] ? map.map(outputColor) : [],
+  );
+  const key = JSON.stringify([level, prefs.effect, outputs]);
   const verify = rgb.key !== key;
   if (
     !verify &&
@@ -257,21 +311,18 @@ function rgbFrame() {
     prefs.effect === 1
       ? level * (0.56 + 0.44 * Math.cos((now * Math.PI) / 3000))
       : level;
-  const palette = (animated) =>
-    prefs.colors.map((hex) => {
-      const v = parseInt(hex.slice(1), 16);
-      const channels = [v >> 16, (v >> 8) & 255, v & 255];
-      return channels.reduce((color, value, i) => {
-        const component =
-          animated && prefs.effect === 2
-            ? 127.5 *
-              (1 + Math.cos((now * Math.PI) / 4000 - (i * 2 * Math.PI) / 3))
-            : value;
-        return color * 256 + Math.round(component * (animated ? scale : level));
-      }, 0);
-    });
-  const animated = palette(true),
-    steady = palette(false);
+  const encode = (hex, animated) => {
+    const v = parseInt(hex.slice(1), 16);
+    const channels = [v >> 16, (v >> 8) & 255, v & 255];
+    return channels.reduce((color, value, i) => {
+      const component =
+        animated && prefs.effect === 2
+          ? 127.5 *
+            (1 + Math.cos((now * Math.PI) / 4000 - (i * 2 * Math.PI) / 3))
+          : value;
+      return color * 256 + Math.round(component * (animated ? scale : level));
+    }, 0);
+  };
   rgb.busy = true;
   rgb.key = key;
   rgb.verifying = verify;
@@ -280,10 +331,8 @@ function rgbFrame() {
   send({
     type: "rgbApply",
     verify,
-    colors: rgb.mappings.map((map, i) =>
-      rgb.selected[i]
-        ? map.map((k) => (rgb.devices[i].animated ? animated : steady)[k])
-        : [],
+    colors: outputs.map((map, i) =>
+      map.map((hex) => encode(hex, rgb.devices[i].animated)),
     ),
   });
 }
@@ -374,10 +423,22 @@ document.addEventListener("change", ({ target }) => {
     });
     return;
   }
-  if (!live || rgb.enabled) return;
-  if ("controller" in d) {
+  if (!live) return;
+  if (!rgb.enabled && "controller" in d) {
     rgb.selected[+d.controller] = target.checked;
     render();
   }
-  if ("map" in d) rgb.mappings[+d.map][+d.index] = +target.value;
+  if (prefs.sync || (!("map" in d) && !("output" in d))) return;
+  const i = +(d.map ?? d.output),
+    j = +d.index;
+  if (!rgb.selected[i]) return;
+  if ("output" in d) setBinding(i, j, target.value);
+  else
+    setBinding(
+      i,
+      j,
+      target.value === "custom"
+        ? outputColor(rgb.mappings[i][j])
+        : +target.value,
+    );
 });
