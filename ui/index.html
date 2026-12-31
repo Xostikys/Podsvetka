@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'"
+    />
+    <title>Podsvetka</title>
+    <link rel="icon" href="icon.ico" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <aside>
+      <div class="brand"><img src="icon.ico" alt="" />Podsvetka</div>
+      <nav></nav>
+      <div class="spacer"></div>
+      <button id="automation" data-page="3"></button>
+      <div id="source"></div>
+    </aside>
+    <main>
+      <header>
+        <h1></h1>
+        <div id="profiles" class="segments"></div>
+        <div id="load">
+          <span id="cpuLoad"></span><span id="ramLoad"></span>
+        </div>
+        <button id="panic"></button>
+      </header>
+      <div id="alert" role="status"></div>
+      <section id="content"></section>
+    </main>
+    <script src="icons.js"></script>
+    <script src="engine.js"></script>
+    <script src="tower.js"></script>
+    <script src="hardware.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

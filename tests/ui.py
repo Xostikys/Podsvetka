@@ -1,0 +1,112 @@
+"""Run from the root with Python, Playwright and Chromium."""
+import csv
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import shutil
+import threading
+from playwright.sync_api import sync_playwright, expect
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory="ui"))
+threading.Thread(target=server.serve_forever, daemon=True).start()
+errors = []
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
+    p = browser.new_page(viewport={"width": 1360, "height": 865})
+    p.set_default_timeout(4500)
+    p.on("pageerror", lambda e: errors.append(str(e)))
+    p.add_init_script("""window.events=[];window.chrome.webview={
+        postMessage(m){events.push(m);if(m.type==="rgbApply"||m.type==="rgbCheck")setTimeout(()=>receive({type:"rgbAck",action:m.type}),5)},
+        addEventListener(type, fn){window.receive=data=>fn({data})}
+    }""")
+    p.goto(f"http://127.0.0.1:{server.server_port}/")
+    p.wait_for_selector(".tower")
+    assert p.locator(".fan").count() == 0
+    p.evaluate("""receive({type:'machine', board:'Test Mainboard',cpu:'CPU',gpu:'Test GPU'});
+        receive({type:'load',cpu:34,ram:55});
+        receive({type:'rgbDevices',devices:[
+          {kind:2,animated:false,mode:'Static',name:'GPU <test>',zones:[{name:'Edge',count:3}]},
+          {kind:0,animated:true,mode:'Direct',name:'Mainboard',zones:[{name:'ARGB Header',count:20},{name:'Onboard',count:2}]}
+        ]})""")
+    assert "34%" in p.inner_text("#cpuLoad")
+    assert "Test GPU" in p.inner_text("#devices")
+    p.click('nav [data-page="2"]')
+    assert p.locator("[data-map]").count()==3
+    assert not p.evaluate('events.some(m=>m.type==="rgbApply")')
+    p.click("#applyRgb")
+    expect(p.locator("#rgbStatus")).to_contain_text("подтвердил")
+    assert p.evaluate('events.filter(m=>m.type==="rgbApply").at(-1).colors')==[[0x8c74d9],[0x46c6b2,0x46c6b2]]
+    p.click('[data-toggle="light"]')
+    expect(p.locator("#effect")).to_have_text("Выключено")
+    p.wait_for_timeout(300)
+    assert p.evaluate('events.filter(m=>m.type==="rgbApply").at(-1).colors')==[[0],[0,0]]
+    p.click('[data-toggle="light"]')
+    p.evaluate("receive({type:'rgbError',reason:'Connection lost'})")
+    expect(p.locator("#rgbStatus")).to_contain_text("Connection lost")
+    p.evaluate("receive({type:'fans',enabled:true,names:['Silent.json',null,null,null]})")
+    p.click('[data-profile="0"]')
+    assert p.evaluate('events.filter(m=>m.type==="fanApply").at(-1).index')==0
+    p.click('[data-profile="1"]')
+    p.click('nav [data-page="3"]')
+    with p.expect_download() as report:
+        p.click("#diagnostics")
+    assert "Test GPU" in report.value.path().read_text(encoding="utf-8-sig")
+    p.click('[data-live="0"]')
+    p.click('nav [data-page="0"]')
+    assert p.locator(".fan").count() == 4
+    p.click("#panic")
+    assert p.locator(".fan b:last-child").all_text_contents() == ["100%"] * 4
+    p.click("#panic")
+    p.click('[data-profile="3"]')
+    assert "Ночной" in p.inner_text("#effect")
+    p.click('[data-profile="1"]')
+    p.click('[data-channel="0"]')
+    point = p.locator('[data-point="2"]')
+    y = float(point.get_attribute("cy"))
+    point.press("ArrowUp")
+    assert float(point.get_attribute("cy")) < y
+    box = point.bounding_box()
+    p.mouse.move(box["x"]+box["width"]/2, box["y"]+box["height"]/2)
+    p.mouse.down()
+    p.mouse.move(box["x"], box["y"]-10)
+    p.mouse.up()
+    assert float(point.get_attribute("cy")) < y-5
+    p.click('[data-toggle="manual"]')
+    p.locator('[data-field="fixed"]').press("ArrowRight")
+    p.reload()
+    p.click('nav [data-page="3"]')
+    p.click('[data-live="0"]')
+    p.click('nav [data-page="1"]')
+    assert p.input_value('[data-field="fixed"]') == "51"
+    p.click('nav [data-page="2"]')
+    p.click('.zoneList [data-zone="2"]')
+    p.click('[data-toggle="sync"]')
+    assert len(set(p.locator(".zoneList i").evaluate_all("els=>els.map(e=>e.style.background)"))) == 1
+    p.select_option("#fx", "1")
+    p.click('nav [data-page="3"]')
+    p.select_option("#fault","2")
+    expect(p.locator("#alert")).to_contain_text("Перегрев")
+    p.click('[data-toggle="recording"]')
+    p.wait_for_selector("#export:enabled")
+    with p.expect_download() as info:
+        p.click("#export")
+    with info.value.path().open(encoding="utf-8-sig") as file:
+        rows = list(csv.DictReader(file))
+    assert len(rows)>=4 and rows[1]["pwm_applied_pct"]=="100" and rows[1]["source"]=="simulation"
+    p.on("dialog", lambda d: d.accept())
+    p.click('[data-live="1"]')
+    p.evaluate("""receive({type:'sensors', temps:[62,47,null,33],fans:[{name:'CPU',rpm:993,id:'/cpu/0'}]})""")
+    p.click('nav [data-page="0"]')
+    expect(p.locator("#temp0")).to_have_text("62")
+    assert p.inner_text("#temp2")=="—" and "993" in p.inner_text("#fans")
+    assert p.is_disabled("#panic")
+    expect(p.locator("#temp0")).to_have_text("—",timeout=5500)
+    assert "993" not in p.inner_text("#fans")
+    for width in [980,1120,1360]:
+        p.set_viewport_size({"width":width,"height":800})
+        for i in range(4):
+            p.click(f'nav [data-page="{i}"]')
+            assert p.evaluate("document.documentElement.scrollWidth <= innerWidth"),(width,i)
+    assert not errors, errors
+    browser.close()
+server.shutdown()
+print("UI smoke test passed")

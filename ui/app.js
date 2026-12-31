@@ -1,0 +1,642 @@
+"use strict";
+const $ = (q) => document.querySelector(q);
+const all = (q) => [...document.querySelectorAll(q)];
+const icon = (name, size = 18) =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+const labels = ["Обзор", "Охлаждение", "Подсветка", "Телеметрия и ML"];
+const navIcons = ["layout-dashboard", "fan", "lightbulb", "activity"];
+const probes = [
+  ["Процессор", "CPU", "cpu", "#50dfbe"],
+  ["Видеокарта", "GPU", "memory-stick", "#a28bff"],
+  ["Плата", "VRM", "circuit-board", "#f6b56c"],
+  ["Накопитель", "SSD", "hard-drive", "#65b7ff"],
+];
+const host = window.chrome?.webview;
+const send = (message) => host?.postMessage(message);
+const dot = (color) => `<i style="background:${color}"></i>`;
+const toggle = (key, on, title) =>
+  `<button role="switch" aria-label="${title}" aria-checked="${on}" data-toggle="${key}" class="toggle"></button>`;
+const preset = () => ({
+  profile: 1,
+  configs: Engine.profiles.map((_, i) => Engine.defaults(i)),
+  light: true,
+  brightness: 85,
+  sync: false,
+  night: false,
+  fullscreen: false,
+  effect: 0,
+  colors: ["#52e9d1", "#58e3ff", "#a589ff", "#a589ff", "#52e9d1", "#52e9d1"],
+});
+let prefs = preset();
+try {
+  prefs = JSON.parse(localStorage.getItem("podsvetka-v1")) ?? prefs;
+} catch {}
+function save() {
+  try {
+    localStorage.setItem("podsvetka-v1", JSON.stringify(prefs));
+  } catch {}
+}
+let page = 0,
+  channel = 0,
+  zone = 0,
+  span = 60,
+  panic = false,
+  full = false,
+  live = !!host;
+let readings = null,
+  received = 0,
+  tick = 0,
+  states = [],
+  history = [],
+  fault = 0,
+  logs = [],
+  recording = false;
+let last = performance.now(),
+  logError = false;
+const current = () => prefs.configs[prefs.profile][channel];
+const values = () => history.at(-1);
+const number = (n) => (Number.isFinite(n) ? Math.round(n) : "—");
+function seed() {
+  history = live
+    ? []
+    : Array.from({ length: 300 }, (_, i) => Engine.sample(i - 300));
+  states = [];
+  readings = null;
+  fault = 0;
+}
+function lightReason() {
+  const h = new Date().getHours();
+  return prefs.profile === 3
+    ? "Ночной профиль"
+    : prefs.night && (h >= 23 || h < 7)
+      ? "По расписанию"
+      : prefs.fullscreen && full
+        ? "Полноэкранный режим"
+        : prefs.light
+          ? ""
+          : "Выключено";
+}
+const effects = ["Статичный", "Дыхание", "Спектр"];
+function lightView() {
+  return `<article class="light">
+    <div class="row"><h2>${page === 0 ? "Подсветка" : "Схема ПК"}</h2>${toggle("light", prefs.light, "Подсветка")}</div>
+    <div class="stage">${tower()}</div>
+    <div class="row"><span class="muted">Эффект</span><strong id="effect"></strong></div>
+    ${
+      page === 0
+        ? `<div class="palette">${zones.map((name, i) => `<button style="background:${prefs.colors[i]}" data-zone="${i}" title="${name}" aria-label="${name}"></button>`).join("")}</div>
+      ${range("brightness", "Яркость", 0, 100, "%")}
+      ${live ? '<p id="rgbStatus"></p>' : ""}
+      <button class="wide" data-page="2">Настроить подсветку ${icon("chevron-right", 16)}</button>`
+        : ""
+    }
+  </article>`;
+}
+function paintLight() {
+  if (!$(".tower")) return;
+  $("#effect").textContent = lightReason() || effects[prefs.effect];
+  $(".stage").style.setProperty(
+    "--brightness",
+    lightReason() ? 0 : prefs.brightness / 100,
+  );
+  $(".stage").className = "stage fx" + prefs.effect;
+  all(".zone").forEach((g) => (g.style.color = prefs.colors[g.dataset.zone]));
+}
+function range(key, text, min, max, unit) {
+  const v = (key === "brightness" ? prefs : current())[key];
+  return `<label class="range"><span class="row">${text}<output>${v}${unit}</output></span>
+    <input type="range" min="${min}" max="${max}" value="${v}" data-field="${key}" data-unit="${unit}" style="--pct:${(100 * (v - min)) / (max - min)}%"></label>`;
+}
+function check(key, title, value) {
+  return `<div class="row setting">${title}${toggle(key, value, title)}</div>`;
+}
+function lighting() {
+  return `${live ? hardwareLights() : ""}<div class="split">${lightView()}<article>
+    <div class="row"><h2>Зоны RGB</h2><small>${live && rgb.enabled ? "OPENRGB" : "ПРЕДПРОСМОТР"}</small></div>
+    <div class="zoneList">${zones.map((name, i) => `<button class="${zone === i ? "selected" : ""}" data-zone="${i}">${dot(prefs.colors[i])}${name}</button>`).join("")}</div>
+    <div class="row setting">Цвет зоны<input type="color" aria-label="Цвет зоны" value="${prefs.colors[zone]}" id="color"></div>
+    ${check("sync", "Синхронизация зон", prefs.sync)}
+    <div class="row setting">Эффект<select id="fx">${effects.map((e, i) => `<option value="${i}" ${i === prefs.effect ? "selected" : ""}>${e}</option>`).join("")}</select></div>
+    ${range("brightness", "Яркость", 0, 100, "%")}
+    ${check("night", "Выключать с 23:00 до 07:00", prefs.night)}
+    ${check("fullscreen", "Выключать в полном экране", prefs.fullscreen)}
+  </article></div>`;
+}
+function overview() {
+  return `<div class="cards">${probes
+    .map(
+      ([name, tag, sym, color], i) => `
+    <article style="--color:${color}"><div class="row"><span>${icon(sym, 19)}${name}</span><small>${tag}</small></div>
+    <div class="reading"><b id="temp${i}"></b> °C</div><div class="spark"></div></article>`,
+    )
+    .join("")}</div>
+    <div class="dashboard"><div class="stack">
+    <article class="plot">
+      <div class="row"><h2>Температура</h2><div class="segments">${[60, 180, 300].map((s) => `<button data-span="${s}" class="${s === span ? "selected" : ""}">${s / 60} мин</button>`).join("")}</div></div>
+      <div class="legend">${probes
+        .slice(0, 2)
+        .map((p) => `<span>${dot(p[3])}${p[1]}</span>`)
+        .join("")}</div>
+      <div id="chart"></div>
+    </article>
+    <article><div class="row"><h2>Вентиляторы</h2><button class="link" data-page="1">${live ? "Подробнее" : "Настроить"} ${icon("chevron-right", 15)}</button></div><div id="fans"></div></article>
+    </div>${lightView()}</div>`;
+}
+function fans() {
+  if (live) {
+    const list = fresh() ? readings.fans : [];
+    return list.length
+      ? list
+          .map(
+            (f) =>
+              `<div class="fan">${icon("fan")}<span>${escapeHtml(f.name)}</span><b>${number(f.rpm)} <small>RPM</small></b></div>`,
+          )
+          .join("")
+      : "<p>Нет доступных показаний RPM</p>";
+  }
+  return Engine.channels
+    .map((ch, i) => {
+      const s = states[i],
+        p = number(s.pwm);
+      return `<button class="fan" data-channel="${i}">${icon("fan", 19)}<span>${ch.name}</span>
+      <b>${number((s.pwm * ch.max) / 100)} <small>RPM</small></b>
+      <span class="bar"><em style="width:${p}%"></em></span><b>${p}%</b></button>`;
+    })
+    .join("");
+}
+function escapeHtml(text) {
+  const node = document.createElement("span");
+  node.textContent = text;
+  return node.innerHTML;
+}
+function lines(i, count, w, h, low, high, id) {
+  const points = history.slice(-count);
+  let d = "",
+    fill = "",
+    start,
+    end;
+  function close() {
+    if (d) fill += d + `L${end} ${h}H${start}Z`;
+  }
+  let path = "";
+  points.forEach((v, j) => {
+    if (!Number.isFinite(v[i])) {
+      close();
+      d = "";
+      return;
+    }
+    const x = (((count - points.length + j) * w) / (count - 1)).toFixed(1),
+      y = ((h * (high - v[i])) / (high - low)).toFixed(1);
+    if (!d) start = x;
+    end = x;
+    const cmd = (d ? "L" : "M") + x + " " + y;
+    path += cmd;
+    d += cmd;
+  });
+  close();
+  const color = probes[i][3];
+  return `<defs><linearGradient id="${id}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".21"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
+    <path d="${fill}" fill="url(#${id})"/><path d="${path}" fill="none" stroke="${color}" stroke-linejoin="round" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+}
+function plot() {
+  all(".spark").forEach((el, i) => {
+    $("#temp" + i).textContent = number(values()[i]);
+    const v = history
+      .slice(-36)
+      .map((row) => row[i])
+      .filter(Number.isFinite);
+    el.innerHTML = `<svg viewBox="0 0 200 44" preserveAspectRatio="none">${lines(i, 36, 200, 44, Math.min(...v) - 3, Math.max(...v) + 2, "s" + i)}</svg>`;
+  });
+  const w = Math.max($("#chart").clientWidth - 41, 200),
+    h = 144;
+  const data = history
+    .slice(-span)
+    .flatMap((v) => v.slice(0, 2))
+    .filter(Number.isFinite);
+  const low = Math.floor(Math.min(20, ...data) / 10) * 10,
+    hi = Math.ceil(Math.max(80, ...data) / 10) * 10;
+  $("#chart").innerHTML =
+    `<svg viewBox="0 0 ${w + 41} 183" width="100%" height="183"><g transform="translate(36 10)">
+    ${[0, 1, 2, 3, 4].map((i) => `<text x="-9" y="${(i * h) / 4 + 4}" text-anchor="end">${Math.round(hi - (i * (hi - low)) / 4)}°</text><path d="M0 ${(i * h) / 4}h${w}" stroke="#30343e" stroke-dasharray="4 4"/>`).join("")}
+    ${[0, 1, 2, 3, 4].map((i) => `<text x="${(w * i) / 4}" y="168" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}">${i === 4 ? "Сейчас" : "−" + (span * (4 - i)) / 4 + " с"}</text>`).join("")}
+    ${lines(1, span, w, h, low, hi, "gpu")}${lines(0, span, w, h, low, hi, "cpu")}
+    </g></svg>`;
+}
+function cooling() {
+  if (live) return hardwareFans();
+  const c = current(),
+    ch = Engine.channels[channel];
+  return `<div class="segments channels">${Engine.channels.map((v, i) => `<button data-channel="${i}" class="${i === channel ? "selected" : ""}">${v.id}</button>`).join("")}</div>
+    <div class="dashboard"><article>
+    <div class="row"><h2>${ch.name}</h2><b id="duty"></b></div>
+    <p>Источник · ${ch.inputs.map((i) => probes[i][1]).join(" / ")} ${ch.inputs.length > 1 ? "(максимум)" : ""}</p>
+    <svg id="curve" viewBox="0 0 550 320"></svg>
+    <div class="legend"><span>${dot("#55dfbe")}PWM</span><span>${dot("#325c55")}Гистерезис</span></div>
+    <p>Меняйте точки по вертикали мышью или стрелками ↑ ↓. От 75 °C действует защитный минимум, при 85 °C — 100%.</p>
+    <button class="wide" id="reset">${icon("rotate-ccw", 16)} Сбросить канал</button>
+    </article>
+    <article><h2>Управление PWM</h2>
+      ${check("manual", "Ручной режим", c.manual)}
+      ${c.manual ? range("fixed", "Заданный PWM", 20, 100, "%") : range("hyst", "Гистерезис", 0, 10, " °C")}
+      ${range("up", "Задержка разгона", 0, 10, " с")}
+      ${range("down", "Задержка снижения", 0, 30, " с")}
+      ${range("rate", "Скорость изменения", 1, 30, "%/с")}
+      ${ch.stop && !c.manual ? check("zero", "Zero RPM · 35–43 °C", c.zero) : ""}
+      <p>Настройки сохраняются отдельно для каждого профиля и канала.</p>
+    </article></div>`;
+}
+function curve() {
+  const c = current(),
+    x = (t) => 46 + (t - 25) * 8,
+    y = (v) => 280 - v * 2.5;
+  const point = (t, i) => x(t) + "," + y(c.curve[i]);
+  const points = Engine.temps.map(point);
+  const band = Engine.temps
+    .map((t, i) => point(Math.max(25, t - c.hyst), i))
+    .reverse();
+  $("#curve").innerHTML =
+    [0, 20, 40, 60, 80, 100]
+      .map(
+        (v) =>
+          `<path d="M46 ${y(v)}h480" stroke="#333842"/><text x="35" y="${y(v) + 4}" text-anchor="end">${v}%</text>`,
+      )
+      .join("") +
+    Engine.temps
+      .map((t) => `<text x="${x(t)}" y="306" text-anchor="middle">${t}°</text>`)
+      .join("") +
+    (c.manual
+      ? `<path d="M46 ${y(c.fixed)}h480" stroke="#56debf" stroke-width="3"/>`
+      : `<polygon points="${points.concat(band).join(" ")}" fill="#32645c"/>
+    <polyline points="${points.join(" ")}" fill="none" stroke="#56debf" stroke-width="3"/>` +
+        Engine.temps
+          .map(
+            (
+              t,
+              i,
+            ) => `<circle cx="${x(t)}" cy="${y(c.curve[i])}" r="7" stroke="#56debf" stroke-width="3" fill="#16181d" ${i < 5 ? `data-point="${i}" tabindex="0" role="slider" aria-label="${t} °C" aria-valuenow="${c.curve[i]}"` : ""}/>
+      <text x="${x(t)}" y="${y(c.curve[i]) - 14}" text-anchor="middle">${c.curve[i]}%</text>`,
+          )
+          .join(""));
+}
+function movePoint(i, v) {
+  const a = current().curve;
+  a[i] = Math.max(a[i - 1] ?? 20, Math.min(a[i + 1], Math.round(v)));
+  curve();
+  save();
+}
+let drag = null;
+document.addEventListener("pointerdown", (e) => {
+  if (e.target.hasAttribute("data-point")) {
+    drag = +e.target.dataset.point;
+    $("#curve").setPointerCapture(e.pointerId);
+  }
+});
+document.addEventListener("pointermove", (e) => {
+  if (drag === null || !$("#curve")) return;
+  const pos = new DOMPoint(e.clientX, e.clientY).matrixTransform(
+    $("#curve").getScreenCTM().inverse(),
+  );
+  movePoint(drag, (280 - pos.y) / 2.5);
+});
+for (const event of ["pointerup", "pointercancel", "lostpointercapture"])
+  document.addEventListener(event, () => (drag = null));
+document.addEventListener("keydown", (e) => {
+  if (e.target.hasAttribute("data-zone") && ["Enter", " "].includes(e.key)) {
+    e.preventDefault();
+    selectZone(+e.target.dataset.zone);
+  }
+  if (
+    e.target.hasAttribute("data-point") &&
+    ["ArrowUp", "ArrowDown"].includes(e.key)
+  ) {
+    e.preventDefault();
+    const i = +e.target.dataset.point;
+    movePoint(i, current().curve[i] + (e.key === "ArrowUp" ? 1 : -1));
+    all("[data-point]")[i].focus();
+  }
+});
+function advanced() {
+  return `<div class="split"><article><h2>Источник данных</h2>
+    <p>Симуляция создаёт тестовые температуры и обороты. Для мониторинга Windows запустите LibreHardwareMonitor с доступным WMI.</p>
+    <div class="segments"><button data-live="0" class="${live ? "" : "selected"}">Симуляция</button><button data-live="1" class="${live ? "selected" : ""}" ${host ? "" : "disabled"}>Этот ПК</button></div>
+    <p id="status"></p>
+    ${live ? ["Плата", "Видеокарта", "Процессор"].map((label, i) => `<div class="row setting"><strong>${label}</strong><span>${escapeHtml(machine[["board", "gpu", "cpu"][i]] || "—")}</span></div>`).join("") : ""}
+    ${live ? '<button class="wide" id="diagnostics">Сохранить отчёт об устройствах</button>' : ""}
+    <h2>Телеметрия</h2>
+    ${check("recording", "Запись CSV · 1 Гц", recording)}
+    <p id="count"></p>
+    <button class="wide" id="export">${icon("download", 16)} Сохранить CSV</button>
+    ${host ? "<p>Файлы в %LOCALAPPDATA%\\Podsvetka\\Logs. Новый файл каждый час UTC. Старые файлы сохраняются.</p>" : ""}
+    <p>Буфер хранит последние 3600 отсчётов. При смене источника он очищается. Выгрузите данные перед переключением или выходом.</p>
+    </article><article><h2>Контур управления</h2>
+    <div class="row setting">Алгоритм<strong>${live ? "Мониторинг" : "Классический"}</strong></div>
+    <div class="row setting">ML-коррекция<strong>Отключена · ±0%</strong></div>
+    <p>Модель не подключена. Прямое управление PWM выключено. Для реальных профилей выберите «Этот ПК» и откройте «Охлаждение».</p>
+    ${
+      live
+        ? ""
+        : `<h2>Проверка защиты</h2><p>Выберите событие для тестирования симуляции.</p>
+    <select id="fault">${["Обычная нагрузка", "Потеря датчика CPU", "Перегрев GPU · 92 °C", "Простой · 30 °C"].map((n, i) => `<option value="${i}" ${i === fault ? "selected" : ""}>${n}</option>`).join("")}</select><div id="fans"></div>`
+    }
+    </article></div>`;
+}
+function render() {
+  $("h1").textContent = labels[page];
+  $("nav").innerHTML = labels
+    .map(
+      (v, i) =>
+        `<button title="${v}" class="${i === page ? "selected" : ""}" data-page="${i}">${icon(navIcons[i], 19)}${v}</button>`,
+    )
+    .join("");
+  $("#profiles").innerHTML = Engine.profiles
+    .map(
+      (v, i) =>
+        `<button class="${prefs.profile === i ? "selected" : ""}" data-profile="${i}">${icon(["leaf", "sliders-horizontal", "gamepad-2", "moon"][i], 16)}${v}</button>`,
+    )
+    .join("");
+  $("#panic").innerHTML =
+    icon("shield-alert", 17) + (panic ? "Вернуть авто" : "100% PWM");
+  $("#panic").className = panic ? "active" : "";
+  $("#panic").disabled = live;
+  $("#panic").style.display = live ? "none" : "";
+  $("#load").style.display = live ? "flex" : "none";
+  $("#panic").title = "Все вентиляторы симуляции";
+  $("#automation").innerHTML =
+    icon("shield-check", 21) +
+    `<span>Автоматика<strong>${live ? "Внешнее ПО" : panic ? "100% PWM" : "Классическая"}</strong></span>`;
+  $("#source").innerHTML =
+    `<button data-page="3">${dot(live ? "#69bfff" : "#efba72")}${live ? "Этот ПК" : "Симуляция"}${icon("chevron-right", 15)}</button>`;
+  $("#content").innerHTML =
+    hardwareStrip() + [overview, cooling, lighting, advanced][page]();
+  if ($("#curve")) curve();
+  updateHardwareStatus();
+  refresh();
+}
+function fresh() {
+  return readings && performance.now() - received < 3000;
+}
+function refresh() {
+  const fail = states.find((s) => s.reason);
+  const message = live
+    ? !fresh() || !values().some(Number.isFinite)
+      ? page === 0 || page === 3
+        ? wmiIssue || "Температуры недоступны. Проверьте LibreHardwareMonitor."
+        : ""
+      : ""
+    : fail
+      ? `Симуляция · ${fail.reason} · Защита 100% PWM — ${Engine.channels
+          .filter((_, i) => states[i].reason)
+          .map((c) => c.id)
+          .join(", ")}`
+      : "";
+  $("#alert").textContent = [
+    message,
+    logError ? "Не удалось записать CSV на диск. Сохраните буфер вручную." : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  if ($("#fans")) $("#fans").innerHTML = fans();
+  if ($("#chart")) plot();
+  if ($("#duty"))
+    $("#duty").textContent = number(states[channel].pwm) + "% PWM";
+  if ($("#count")) {
+    $("#count").textContent = logs.length + " из 3600 отсчётов";
+    $("#export").disabled = !logs.length;
+    $("#status").textContent = live
+      ? fresh()
+        ? "WMI подключён"
+        : "Ожидание WMI"
+      : "Источник · Симуляция";
+  }
+  paintLight();
+  send({
+    type: "status",
+    profile: prefs.profile,
+    light: !lightReason(),
+    live,
+    cpu: number(values()[0]),
+    gpu: number(values()[1]),
+  });
+}
+function step(dt) {
+  const v = live
+    ? fresh()
+      ? readings.temps
+      : [null, null, null, null]
+    : Engine.sample(++tick);
+  if (!live) {
+    if (fault === 1) v[0] = null;
+    if (fault === 2) v[1] = 92;
+    if (fault === 3) v.fill(30);
+  }
+  history.push(v);
+  if (history.length > 300) history.shift();
+  states = live
+    ? []
+    : Engine.channels.map((ch, i) =>
+        Engine.control(
+          ch,
+          prefs.configs[prefs.profile][i],
+          states[i],
+          v,
+          dt,
+          panic,
+        ),
+      );
+  if (recording) record(v);
+}
+function record(v) {
+  const base = [
+    new Date().toISOString(),
+    live ? "wmi" : "simulation",
+    ...v,
+    Engine.profiles[prefs.profile],
+    +full,
+    new Date().getHours(),
+    Math.round(performance.now()),
+    ...metrics.map((key) => (live && fresh() ? readings.metrics?.[key] : null)),
+  ];
+  const rows = live
+    ? (fresh() && readings.fans.length ? readings.fans : [{}]).map((f) => [
+        f.id,
+        "",
+        "",
+        f.rpm,
+        "",
+        "",
+      ])
+    : states.map((s, i) => [
+        Engine.channels[i].id,
+        number(s.cmd),
+        number(s.pwm),
+        number((s.pwm * Engine.channels[i].max) / 100),
+        s.reason,
+        +(panic || prefs.configs[prefs.profile][i].manual),
+      ]);
+  logs.push(rows.map((row) => base.concat(row)));
+  if (logs.length > 3600) logs.shift();
+  if (host) send({ type: "record", header, csv: encodeCsv(logs.at(-1)) });
+}
+const metrics = [
+  "cpu_ccd_max_c",
+  "gpu_hotspot_c",
+  "gpu_vram_c",
+  "ambient_c",
+  "cpu_util_pct",
+  "cpu_pkg_w",
+  "gpu_util_pct",
+  "gpu_pwr_w",
+  "ram_util_pct",
+  "disk_active_pct",
+];
+const header =
+  "utc,source,cpu_pkg_c,gpu_core_c,mobo_vrm_c,ssd_max_c,active_profile,fullscreen_flag,hour_of_day,monotonic_ms," +
+  metrics.join(",") +
+  ",channel,pwm_cmd_pct,pwm_applied_pct,rpm_actual,safety_reason,manual_override";
+function encodeCsv(rows) {
+  const quote = (v) =>
+    '"' +
+    (typeof v === "string"
+      ? v.replace(/^\s*[=+@-]/, "'$&")
+      : String(v ?? "")
+    ).replaceAll('"', '""') +
+    '"';
+  return rows.map((row) => row.map(quote).join(",")).join("\r\n");
+}
+function exportCsv() {
+  const csv = header + "\r\n" + encodeCsv(logs.flat());
+  download("podsvetka-" + Date.now() + ".csv", csv, "text/csv");
+}
+function download(name, contents, type) {
+  const a = document.createElement("a");
+  a.download = name;
+  a.href = URL.createObjectURL(
+    new Blob(["\uFEFF", contents], { type: type + ";charset=utf-8" }),
+  );
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+function selectZone(i) {
+  zone = i;
+  page = 2;
+  render();
+}
+function setProfile(i) {
+  if (live) {
+    if (fanState.enabled) send({ type: "fanApply", index: i });
+    else fanState.note = "Вентиляторы не изменены · Подключите Fan Control";
+  }
+  prefs.profile = i;
+  save();
+  render();
+}
+function toggleKey(k) {
+  if (k === "recording") {
+    recording = !recording;
+    logError = false;
+    if (!recording) send({ type: "stop" });
+  } else if (Object.hasOwn(prefs, k)) {
+    prefs[k] = !prefs[k];
+    if (k === "sync" && prefs.sync) prefs.colors.fill(prefs.colors[zone]);
+  } else current()[k] = !current()[k];
+  save();
+  render();
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button,[data-zone]");
+  if (!b) return;
+  const d = b.dataset;
+  if ("zone" in d) return selectZone(+d.zone);
+  if ("profile" in d) return setProfile(+d.profile);
+  if (d.toggle) return toggleKey(d.toggle);
+  if ("page" in d) page = +d.page;
+  else if ("span" in d) span = +d.span;
+  else if ("channel" in d) {
+    channel = +d.channel;
+    page = 1;
+  } else if (b.id === "reset")
+    prefs.configs[prefs.profile][channel] = Engine.defaults(prefs.profile)[
+      channel
+    ];
+  else if (b.id === "export") return exportCsv();
+  else if (b.id === "panic") {
+    panic = !panic;
+    if (panic)
+      states = Engine.channels.map((ch, i) =>
+        Engine.control(ch, current(), states[i], values(), 1, true),
+      );
+  } else if ("live" in d && live !== !!+d.live) {
+    if (
+      logs.length &&
+      !confirm("Очистить буфер телеметрии и сменить источник?")
+    )
+      return;
+    recording = false;
+    send({ type: "stop" });
+    live = !!+d.live;
+    startHardware();
+    logs = [];
+    panic = false;
+    seed();
+    step(1);
+  } else return;
+  save();
+  render();
+});
+document.addEventListener("input", ({ target: b }) => {
+  const key = b.dataset.field;
+  if (key) {
+    (key === "brightness" ? prefs : current())[key] = +b.value;
+    b.style.setProperty(
+      "--pct",
+      (100 * (b.value - b.min)) / (b.max - b.min) + "%",
+    );
+    b.parentNode.querySelector("output").textContent = b.value + b.dataset.unit;
+    if ($("#curve")) curve();
+  } else if (b.id === "color") {
+    prefs.colors[zone] = b.value;
+    if (prefs.sync) prefs.colors.fill(b.value);
+    all(".zoneList i").forEach(
+      (el, i) => (el.style.background = prefs.colors[i]),
+    );
+  } else if (b.id === "fx") prefs.effect = +b.value;
+  else if (b.id === "fault") fault = +b.value;
+  else return;
+  save();
+  paintLight();
+});
+host?.addEventListener("message", ({ data }) => {
+  hardwareMessage(data);
+  if (data.type === "logError") {
+    if (!logError) send({ type: "stop" });
+    recording = false;
+    logError = true;
+    render();
+  }
+  if (data.type === "sensors" && live) {
+    readings = data;
+    received = performance.now();
+  }
+  if (data.type === "profile") setProfile(data.index);
+  if (data.type === "light") toggleKey("light");
+  if (data.type === "fullscreen") full = data.active;
+});
+document.addEventListener(
+  "fullscreenchange",
+  () => (full = !!document.fullscreenElement),
+);
+window.addEventListener("resize", () => {
+  if ($("#chart")) plot();
+});
+startHardware();
+seed();
+step(1);
+render();
+setInterval(() => {
+  const now = performance.now();
+  step((now - last) / 1000);
+  last = now;
+  refresh();
+}, 1000);
+
+if (host) setInterval(rgbFrame, 125);
