@@ -42,6 +42,12 @@ with sync_playwright() as pw:
     p.click('nav [data-page="2"]')
     assert p.locator("[data-map]").count()==3
     assert not p.evaluate('events.some(m=>m.type==="rgbApply")')
+    p.click('[data-profile="3"]')
+    p.once("dialog",lambda d:d.dismiss())
+    p.click("#applyRgb")
+    assert not p.evaluate('events.some(m=>m.type==="rgbApply")')
+    p.click("#restoreLight")
+    assert p.locator('[data-profile="3"]').get_attribute("class")=="selected"
     p.click("#applyRgb")
     expect(p.locator("#rgbStatus")).to_contain_text("подтвердил")
     assert p.evaluate('events.filter(m=>m.type==="rgbApply").at(-1).colors')==[[0x8c74d9],[0x46c6b2,0x46c6b2]]
@@ -49,7 +55,10 @@ with sync_playwright() as pw:
     expect(p.locator("#effect")).to_have_text("Выключено")
     p.wait_for_timeout(300)
     assert p.evaluate('events.filter(m=>m.type==="rgbApply").at(-1).colors')==[[0],[0,0]]
+    expect(p.locator("#rgbStatus")).to_contain_text("выключение")
     p.click('[data-toggle="light"]')
+    expect(p.locator("#rgbStatus")).to_have_text("OpenRGB подтвердил цвет")
+    p.click('[data-profile="1"]')
     p.evaluate("receive({type:'rgbError',reason:'Connection lost'})")
     expect(p.locator("#rgbStatus")).to_contain_text("Connection lost")
     p.evaluate("receive({type:'fans',enabled:true,names:['Silent.json',null,null,null],options:['Silent.json','Games.json']})")

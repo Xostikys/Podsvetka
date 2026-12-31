@@ -64,7 +64,11 @@ function seed() {
   readings = null;
   fault = 0;
 }
+let manualLight = false;
 function lightReason() {
+  if (!prefs.light) return "Выключено";
+  if (!prefs.brightness) return "Яркость 0%";
+  if (manualLight) return "";
   const h = new Date().getHours();
   return prefs.profile === 3
     ? "Ночной профиль"
@@ -72,14 +76,13 @@ function lightReason() {
       ? "По расписанию"
       : prefs.fullscreen && full
         ? "Полноэкранный режим"
-        : prefs.light
-          ? ""
-          : "Выключено";
+        : "";
 }
 const effects = ["Статичный", "Дыхание", "Спектр"];
 function lightView() {
   return `<article class="light">
     <div class="row"><h2>${page === 0 ? "Подсветка" : "Схема ПК"}</h2>${toggle("light", prefs.light, "Подсветка")}</div>
+    <button class="wide" id="restoreLight">Включить свет без смены охлаждения</button>
     <div class="stage">${tower()}</div>
     <div class="row"><span class="muted">Эффект</span><strong id="effect"></strong></div>
     ${
@@ -94,7 +97,17 @@ function lightView() {
 }
 function paintLight() {
   if (!$(".tower")) return;
-  $("#effect").textContent = lightReason() || effects[prefs.effect];
+  const reason = lightReason();
+  $("#restoreLight").style.display = reason ? "flex" : "none";
+  $('[data-toggle="light"]').setAttribute("aria-checked", String(!reason));
+  $("#effect").textContent =
+    reason || (manualLight ? "Вручную · " : "") + effects[prefs.effect];
+  if ($("#lightWarn"))
+    $("#lightWarn").textContent = reason
+      ? "Свет выключен · " + reason
+      : manualLight
+        ? "Автовыключение приостановлено до смены профиля или перезапуска."
+        : "";
   $(".stage").style.setProperty(
     "--brightness",
     lightReason() ? 0 : prefs.brightness / 100,
@@ -526,6 +539,7 @@ function selectZone(i) {
   render();
 }
 function setProfile(i) {
+  manualLight = false;
   if (live) {
     if (fanState.enabled) send({ type: "fanApply", index: i });
     else fanState.note = "Вентиляторы не изменены · Подключите Fan Control";
@@ -535,11 +549,18 @@ function setProfile(i) {
   render();
 }
 function toggleKey(k) {
-  if (k === "recording") {
+  if (k === "light") {
+    const turnOn = !!lightReason();
+    prefs.light = turnOn;
+    if (turnOn && !prefs.brightness) prefs.brightness = 70;
+    manualLight = false;
+    manualLight = turnOn && !!lightReason();
+  } else if (k === "recording") {
     recording = !recording;
     logError = false;
     if (!recording) send({ type: "stop" });
   } else if (Object.hasOwn(prefs, k)) {
+    if (k === "night" || k === "fullscreen") manualLight = false;
     prefs[k] = !prefs[k];
     if (k === "sync" && prefs.sync) prefs.colors.fill(prefs.colors[zone]);
   } else current()[k] = !current()[k];
@@ -549,6 +570,7 @@ function toggleKey(k) {
 document.addEventListener("click", (e) => {
   const b = e.target.closest("button,[data-zone]");
   if (!b) return;
+  if (b.id === "restoreLight") return toggleKey("light");
   const d = b.dataset;
   if ("zone" in d) return selectZone(+d.zone);
   if ("profile" in d) return setProfile(+d.profile);
@@ -577,6 +599,7 @@ document.addEventListener("click", (e) => {
       return;
     recording = false;
     send({ type: "stop" });
+    manualLight = false;
     live = !!+d.live;
     startHardware();
     logs = [];

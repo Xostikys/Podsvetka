@@ -2,16 +2,16 @@ Unicode true
 RequestExecutionLevel user
 !include "MUI2.nsh"
 !include "x64.nsh"
-Name "Podsvetka 0.3"
-OutFile "../dist/Podsvetka-0.3-Setup.exe"
+Name "Podsvetka 0.3.1"
+OutFile "../dist/Podsvetka-0.3.1-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Podsvetka"
 BrandingText "Podsvetka · Windows x64"
 SetCompressor /SOLID zlib
 AutoCloseWindow true
-VIProductVersion "0.3.0.0"
+VIProductVersion "0.3.1.0"
 VIAddVersionKey "ProductName" "Podsvetka"
 VIAddVersionKey "FileDescription" "Podsvetka Setup"
-VIAddVersionKey "FileVersion" "0.3.0"
+VIAddVersionKey "FileVersion" "0.3.1"
 VIAddVersionKey "LegalCopyright" "Xostikys"
 !define MUI_ICON "../ui/icon.ico"
 !define MUI_UNICON "../ui/icon.ico"
@@ -56,7 +56,7 @@ Section
   CreateShortCut "$SMPROGRAMS\Podsvetka\Компоненты.lnk" "$INSTDIR\Podsvetka.exe" "--setup"
   CreateShortCut "$DESKTOP\Podsvetka.lnk" "$INSTDIR\Podsvetka.exe"
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "Podsvetka"
-  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "0.3.0"
+  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "0.3.1"
   WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\Podsvetka.exe"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1

@@ -32,6 +32,8 @@ try
 }
 catch (InvalidDataException) { }
 var sensors = new Sensors();
+sensors.Add("/amdcpu/0/temperature/0","Core (Tctl/Tdie)","Temperature",0);
+Check(JsonSerializer.SerializeToElement(sensors.Snapshot()).GetProperty("temps")[0].ValueKind==JsonValueKind.Null);
 sensors.Add("/amdcpu/0/temperature/0","Core (Tctl/Tdie)","Temperature",47.5f);
 sensors.Add("/gpu-nvidia/0/temperature/0","GPU Core","Temperature",49);
 sensors.Add("/nvme/0/temperature/0","Composite","Temperature",44);

@@ -86,7 +86,9 @@ function hardwareMessage(data) {
       rgb.busy = false;
       if ($("#scan")) $("#scan").disabled = rgb.enabled;
       if (data.action === "rgbApply" && rgb.enabled && rgb.verifying) {
-        rgb.status = "OpenRGB подтвердил цвет";
+        rgb.status = rgb.dark
+          ? "OpenRGB подтвердил выключение света"
+          : "OpenRGB подтвердил цвет";
         updateHardwareStatus();
       }
       return;
@@ -184,7 +186,7 @@ function hardwareLights() {
     <button class="link" id="scan" ${rgb.enabled || rgb.busy ? "disabled" : ""}>${icon("rotate-ccw", 15)} Повторить поиск</button></div>
     <p id="rgbStatus" role="status"></p>
     ${!controls && !rgb.busy ? (packages.rgb ? '<button class="wide" id="startRgb">Запустить OpenRGB с локальным сервером</button>' : '<button class="wide" data-components>Установить OpenRGB</button>') : ""}
-    ${lightReason() ? `<p>Команда выключения · ${lightReason()}. ${prefs.profile === 3 ? '<button data-profile="1" class="link">Перейти на «Баланс»</button>' : ""}</p>` : ""}
+    <p id="lightWarn"></p>
     ${controls || "<p>Если OpenRGB уже запущен, включите в нём SDK Server → Start Server. Проверьте обнаруженные устройства и подключение хаба.</p>"}
     ${
       controls
@@ -273,6 +275,7 @@ function rgbFrame() {
   rgb.busy = true;
   rgb.key = key;
   rgb.verifying = verify;
+  rgb.dark = level === 0;
   rgb.checked = now;
   send({
     type: "rgbApply",
@@ -341,6 +344,16 @@ document.addEventListener("click", (e) => {
     render();
   }
   if (button.id === "applyRgb") {
+    if (
+      !rgb.enabled &&
+      lightReason() &&
+      !confirm(
+        "Свет будет выключен на выбранных устройствах. Причина — " +
+          lightReason() +
+          ". Продолжить?",
+      )
+    )
+      return;
     rgb.enabled = !rgb.enabled;
     rgb.key = null;
     rgb.status = rgb.enabled

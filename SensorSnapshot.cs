@@ -41,6 +41,8 @@ internal sealed partial class Sensors
             _ when id.StartsWith("/nvme/") || id.StartsWith("/ssd/") => 3,
             _ => -1
         };
+        // Zero from an inaccessible CPU sensor is not a valid idle reading.
+        if (index == 0 && value <= 0) return;
         if (index >= 0 && value is >= -40 and <= 150)
             temps[index] = Math.Max(temps[index] ?? value, value);
     }
