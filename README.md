@@ -1,6 +1,6 @@
 # Podsvetka 0.2 · Windows 10/11 x64
 
-**[Скачать для Windows x64 с .NET](https://github.com/Xostikys/Podsvetka/releases/download/v0.2.0/Podsvetka-0.2-win-x64.zip)** · [Компактная версия](https://github.com/Xostikys/Podsvetka/releases/download/v0.2.0/Podsvetka-compact.zip) · [Все выпуски](https://github.com/Xostikys/Podsvetka/releases)
+**[Скачать для Windows x64 с .NET](https://raw.githubusercontent.com/Xostikys/Podsvetka/downloads/0.2.0/Podsvetka-0.2-win-x64.zip)** · [Компактная версия](https://raw.githubusercontent.com/Xostikys/Podsvetka/downloads/0.2.0/Podsvetka-compact.zip) · [Все выпуски](https://github.com/Xostikys/Podsvetka/releases)
 
 Для компактной версии отдельно установите [.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/ru-ru/download/dotnet/10.0). Для первого запуска рекомендуем полную версию.
 
