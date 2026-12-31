@@ -13,12 +13,14 @@ internal sealed class FanProfiles
 
     private FanAutomation? automation;
     private long lastReading;
+    private JsonElement latest;
     private float? cpu, gpu;
     private bool Ready => files[1] is string normal && files[2] is string high &&
         !string.Equals(normal, high, StringComparison.OrdinalIgnoreCase) && Valid(normal) && Valid(high);
 
     internal void Reading(JsonElement reading)
     {
+        latest = reading.Clone();
         var temps = reading.GetProperty("temps");
         cpu = temps[0].ValueKind == JsonValueKind.Number ? temps[0].GetSingle() : null;
         gpu = temps[1].ValueKind == JsonValueKind.Number ? temps[1].GetSingle() : null;
@@ -27,6 +29,8 @@ internal sealed class FanProfiles
 
     private bool Fresh(bool gpuOnly) => Environment.TickCount64 - lastReading < 3500 &&
         FanAutomation.Valid(gpu) && (gpuOnly || FanAutomation.Valid(cpu));
+
+    private bool CanGenerate => Environment.TickCount64 - lastReading < 3500 && FanAutomation.Valid(cpu);
 
     internal object? Tick()
     {
@@ -145,6 +149,28 @@ internal sealed class FanProfiles
             return Status();
         }
         if (executable == null) return Status("Сначала подключите Fan Control.");
+        if (action == "fanGenerate")
+        {
+            if (!CanGenerate) return Status("Для создания профилей включите датчик CPU на обзоре.");
+            var bases = Available().Where(f => !Path.GetFileName(f).StartsWith("Podsvetka-", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(File.GetLastWriteTimeUtc).ToArray();
+            if (bases.Length == 0)
+            {
+                Handle(owner, "fanOpen", 0, null);
+                return Status("Открыт Fan Control. Один раз сопоставьте и откалибруйте только вентиляторы, сохраните исходную конфигурацию и снова нажмите «Создать 4 профиля». Кривые рисовать не нужно.");
+            }
+            try { return Generate(owner, bases[0], choice); }
+            catch (Exception ex) when (ex is InvalidDataException or JsonException or InvalidOperationException
+                or KeyNotFoundException or FormatException or OverflowException or ArgumentException)
+            {
+                return Status(ex is InvalidDataException ? ex.Message :
+                    "Не удалось проверить конфигурацию. Откройте и сохраните её в Fan Control 291, проверьте датчики и калибровку.");
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return Status("Нет прав на создание файлов рядом с конфигурацией. Проверьте права на папку Configurations.");
+            }
+        }
         if (action == "fanAuto")
         {
             if (!Ready) return Status("Выберите разные проверенные конфигурации для «Баланс» и «Игры».");
@@ -193,14 +219,69 @@ internal sealed class FanProfiles
             }
             var updated = (string?[])files.Clone();
             updated[index] = file;
-            Directory.CreateDirectory(directory);
-            File.WriteAllText(Path.Combine(directory, "profiles.json"), JsonSerializer.Serialize(updated));
-            files = updated;
+            Bind(updated);
             return Status("Привязка сохранена. Для применения нажмите профиль вверху.");
         }
         if (action != "fanApply" || files[index] is not string config || !Valid(config))
             return Status("Нет доступной конфигурации для этого профиля. Обороты не менялись.");
         return RequestProfile(index);
+    }
+
+    private void Bind(string?[] updated)
+    {
+        Directory.CreateDirectory(directory);
+        var temp = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(updated));
+            File.Move(temp, Path.Combine(directory, "profiles.json"), true);
+            files = updated;
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+
+    private object Generate(Form owner, string template, string? pump)
+    {
+        if (new FileInfo(template).Length > 4_000_000) throw new InvalidDataException("Слишком большой файл конфигурации.");
+        string json = File.ReadAllText(template);
+        var builder = new FanPresetBuilder(json, latest, pump);
+        if (builder.Channels.Count == 0)
+            return Status("Нет подходящих каналов в " + Path.GetFileName(template) +
+                ". Проверьте пары датчик–регулятор, калибровку и RPM в Fan Control. Помпы и ручное управление исключены.");
+        using var dialog = new Form {
+            Text = "Создание профилей охлаждения", ClientSize = new Size(630, 405),
+            StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false, MaximizeBox = false, AutoScaleMode = AutoScaleMode.Dpi
+        };
+        var list = new CheckedListBox { Left = 18, Top = 105, Width = 590, Height = 145, CheckOnClick = true };
+        foreach (var channel in builder.Channels)
+            list.Items.Add($"{channel.Label} · {channel.Id} · от {channel.Floor}%");
+        var ok = new Button { Left = 310, Top = 350, Width = 180, Height = 36,
+            Text = "Создать 4 профиля", DialogResult = DialogResult.OK, Enabled = false };
+        var cancel = new Button { Left = 504, Top = 350, Width = 100, Height = 36, Text = "Отмена", DialogResult = DialogResult.Cancel };
+        list.ItemCheck += (_, e) => ok.Enabled = list.CheckedItems.Count + (e.NewValue == CheckState.Checked ? 1 : -1) > 0;
+        dialog.CancelButton = cancel;
+        dialog.Controls.AddRange([
+            new Label { Left = 18, Top = 18, Width = 590, Height = 85, UseMnemonic = false,
+                Text = $"Основа — {Path.GetFileName(template)}. Датчик — {builder.SensorLabel}.\nОтметьте только проверенные вентиляторы платы. Не выбирайте помпу или неизвестные разъёмы. Настройки остальных каналов берутся из исходного файла." },
+            list, ok, cancel,
+            new Label { Left = 18, Top = 258, Width = 590, Height = 85,
+                Text = "Подготовим новые файлы и заменим привязки четырёх кнопок. Исходные файлы сохранятся. Профили не включатся автоматически. Перед включением авто проверьте кривые и обороты в Fan Control." }
+        ]);
+        if (dialog.ShowDialog(owner) != DialogResult.OK) return Status("Создание отменено.");
+        int[] selected = list.CheckedIndices.Cast<int>().Select(i => builder.Channels[i].Index).ToArray();
+        if (!CanGenerate || !Valid(template) || File.ReadAllText(template) != json)
+            return Status("Изменились датчики или исходный файл. Повторите создание.");
+        var current = new FanPresetBuilder(json, latest, pump);
+        if (current.SensorLabel != builder.SensorLabel ||
+            !current.Channels.Select(c => c.Index).ToHashSet().IsSupersetOf(selected))
+            return Status("Изменились датчики или исходный файл. Повторите создание.");
+        current.Write(Path.GetDirectoryName(template)!, selected, paths =>
+        {
+            if (!paths.All(Valid)) throw new InvalidDataException("Не удалось проверить новые файлы.");
+            Bind(paths);
+        });
+        return Status("Четыре профиля созданы и назначены. Проверьте кривые и обороты в Fan Control до включения авто.");
     }
 
     private string[] Roots()

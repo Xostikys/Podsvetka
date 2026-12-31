@@ -57,3 +57,49 @@ Check(auto.Next(60,55,42000)==1 && auto.Next(60,81,43000)==2);
 Check(!FanAutomation.Valid(null) && !FanAutomation.Valid(0) && !FanAutomation.Valid(float.NaN));
 Check(new FanAutomation(65,true).Next(null,69,0)==2);
 Console.WriteLine("Passed temperature fallbacks, fan thresholds, hysteresis, cooldown and GPU-only mode.");
+
+var snapshot = new Sensors();
+snapshot.Add("/amdcpu/0/temperature/2","Core (Tctl/Tdie)","Temperature",55);
+snapshot.Add("/gpu/temperature/0","GPU Core","Temperature",59);
+for (int i=0;i<4;i++) snapshot.Add($"/lpc/nct6686d/fan/{i}","System Fan #"+i,"Fan",i==3 ? 0 : 1250);
+var live = JsonSerializer.SerializeToElement(snapshot.Snapshot());
+string pump = "/lpc/nct6686d/fan/1";
+var seed = JsonSerializer.Serialize(new {
+    __VERSION__="291", FanControl = new {
+        TemperatureSensors = new[] {new {Identifier="/amdcpu/0/temperature/2"},new {Identifier="/gpu/temperature/0"}},
+        Controls = Enumerable.Range(0,4).Select(i=>new {
+            Identifier=$"/lpc/nct6686d/control/{i}", NickName=i==2?"Pump":"Fan",
+            PairedFanSensor=new { Identifier=$"/lpc/nct6686d/fan/{i}" },
+            SelectedStart=39, Calibration=new int[][] { [40,600],[50,840],[100,1720] }, Enable=false
+        }), FanCurves=new[] {new {Name="Other"}}
+    }
+});
+var presets = new FanPresetBuilder(seed,live,pump);
+Check(presets.Channels.Single().Floor==50);
+var folder=Directory.CreateTempSubdirectory();
+try
+{
+    var generated=presets.Write(folder.FullName,[0],files=>Check(files.Length==4 && files.All(File.Exists)));
+    for (int i=0;i<4;i++)
+    {
+        var cfg=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(generated[i]))!["FanControl"]!;
+        var curves=cfg["FanCurves"]!;
+        Check(curves.AsArray().Count==4 && curves[1]!["MaximumFanSpeed"]!.GetValue<int>()==100);
+        Check(curves[1]!["MinimumFanSpeed"]!.GetValue<int>()==(i==2?70:50));
+        Check(curves[3]!["Name"]!.ToString()==cfg["Controls"]![0]!["SelectedFanCurve"]!["Name"]!.ToString());
+        Check(System.Text.Json.Nodes.JsonNode.DeepEquals(cfg["Controls"]![1],
+            System.Text.Json.Nodes.JsonNode.Parse(seed)!["FanControl"]!["Controls"]![1]));
+    }
+    try { presets.Write(folder.FullName,[0],_=>throw new IOException()); throw new Exception(); }
+    catch(IOException) {}
+    Check(folder.GetFiles().Length==4);
+    try { presets.Build(0,[1]); throw new Exception(); } catch(InvalidOperationException) {}
+}
+finally {folder.Delete(true);}
+if (args.Length==2)
+{
+    var sample=new FanPresetBuilder(File.ReadAllText(args[1]),live,pump);
+    Check(sample.Channels.Any(c=>c.Index==0));
+    sample.Build(1,[0]);
+}
+Console.WriteLine("Passed four presets, calibrated floors, excluded tachometers, references and rollback.");

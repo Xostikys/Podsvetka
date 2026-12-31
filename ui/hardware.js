@@ -338,7 +338,16 @@ function autoPanel() {
     <div class="row setting">Источник<select id="autoSource" aria-label="Источник температуры" ${locked}><option value="both">Максимум CPU и GPU</option><option value="gpu" ${gpu ? "selected" : ""}>Только GPU</option></select></div>
     <label class="range"><span class="row">Порог усиления<output>${limit} °C</output></span><input type="range" min="45" max="75" id="autoLimit" value="${limit}" style="--pct:${((limit - 45) / 30) * 100}%" ${locked}></label>
     <p id="autoReading"></p>
-    ${fanState.ready ? "" : "<p>Подключите Fan Control и назначьте ниже две разные проверенные кривые для «Баланс» и «Игры». Для «Игры» выберите более интенсивное охлаждение.</p>"}
+    ${
+      fanState.auto
+        ? ""
+        : fanState.enabled
+          ? `<button class="wide" id="generateFans">Создать 4 профиля автоматически</button>
+    <p>Тихий, Баланс, Игры и Ночной. Используем последнюю исходную конфигурацию Fan Control и калибровку вентиляторов платы. Отметьте только проверенные вентиляторы. Для помпы сохраните отдельную привязку RPM ниже.</p>`
+          : '<button class="wide" data-fan="fanConnect">Подключить Fan Control для создания профилей</button>'
+    }
+    ${fanState.note ? `<p role="status">${escapeHtml(fanState.note)}</p>` : ""}
+    ${fanState.ready ? "" : "<p>Авто станет доступно после назначения профилей «Баланс» и «Игры».</p>"}
     <button class="wide" id="autoSwitch" ${!fanState.ready && !fanState.auto ? "disabled" : ""}>${fanState.auto ? "Выключить авто" : "Включить авто"}</button>
     <p>При потере данных запрашивается «Игры» и авто отключается. Обе кривые должны защищать ПК самостоятельно. При выборе GPU охлаждение CPU должно работать независимо.</p>
     </article>`;
@@ -348,7 +357,7 @@ function hardwareFans() {
   const steps = fanState.auto
     ? "<p>Для смены конфигураций выключите авто. Верхние кнопки меняют только профиль приложения.</p>"
     : fanState.enabled
-      ? `<p>В Fan Control добавьте кривую Graph, выберите датчик температуры и назначьте кривую нужному вентилятору. Проверьте обороты. Сохраните обе конфигурации и обновите список. Изменения применяются кнопками сверху и в трее.</p>
+      ? `<p>При первом запуске Fan Control сопоставьте регуляторы и датчики RPM, откалибруйте вентиляторы и сохраните конфигурацию. Кривые создаются кнопкой выше. Применяйте профили кнопками вверху или в трее.</p>
        <button class="wide" data-fan="fanOpen">Открыть Fan Control</button>
        <button class="link" data-fan="fanRefresh">Обновить список</button>
        ${Engine.profiles
@@ -368,7 +377,7 @@ function hardwareFans() {
        <button class="wide" data-fan="fanConnect">${fanState.found ? "Подключить Fan Control" : "Выбрать установленный FanControl.exe"}</button>`;
   return `${autoPanel()}<div class="split"><article><div class="row"><h2>Охлаждение · Fan Control</h2>
     ${fanState.enabled && !fanState.auto ? '<button class="link" data-fan="fanConnect">Отключить</button>' : ""}</div>
-    ${fanState.note ? `<p>${escapeHtml(fanState.note)}</p>` : ""}${steps}
+    ${steps}
     <p>Не отключайте помпу СЖО. Fan Control продолжает работу после отключения связи. Кривые симуляции не передаются.</p>
     </article><article><h2>Обороты вентиляторов</h2>${pumpPanel()}<p>Данные встроенной библиотеки LibreHardwareMonitor. Некоторые датчики требуют драйвер PawnIO и разрешение Windows.</p><div id="fans"></div>
     ${sensorButton()}<h2>Все температуры</h2><p id="rawTemps"></p></article></div>`;
@@ -452,6 +461,8 @@ document.addEventListener("click", (e) => {
     pumpOpen = !pumpOpen;
     render();
   }
+  if (button.id === "generateFans")
+    send({ type: "fanGenerate", index: 0, choice: prefs.pump || null });
   if (button.id === "autoSwitch")
     send({
       type: fanState.auto ? "fanAutoStop" : "fanAuto",

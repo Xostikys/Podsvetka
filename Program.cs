@@ -46,7 +46,7 @@ internal sealed partial class Dashboard : Form
 
     public Dashboard()
     {
-        Text = "Podsvetka 0.3.3";
+        Text = "Podsvetka 0.3.4";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(980, 680);
@@ -138,7 +138,7 @@ internal sealed partial class Dashboard : Form
             case "rgbScan": case "rgbApply": case "rgbCheck":
                 RgbCommand(msg.GetProperty("type").GetString()!, msg);
                 break;
-            case "fanAuto": case "fanAutoStop": case "fanChoose": case "fanOpen": case "fanRefresh":
+            case "fanGenerate": case "fanAuto": case "fanAutoStop": case "fanChoose": case "fanOpen": case "fanRefresh":
             case "fanConnect": case "fanBind": case "fanClear": case "fanApply":
                 var action = msg.GetProperty("type").GetString()!;
                 int profile = msg.GetProperty("index").GetInt32();

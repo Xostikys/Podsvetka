@@ -99,6 +99,8 @@ with sync_playwright() as pw:
     p.click("#pumpPanel")
     p.select_option("#pumpSource","/fan/1")
     expect(p.locator("#pumpSpeed")).to_have_text("2190 RPM")
+    p.click("#generateFans")
+    assert p.evaluate('events.filter(m=>m.type==="fanGenerate").at(-1).choice')=="/fan/1"
     p.click("nav [data-page='0']")
     expect(p.locator("#temp0")).to_have_text("—")
     expect(p.locator("#temp2")).to_have_text("31")

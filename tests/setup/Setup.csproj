@@ -9,5 +9,6 @@
     <Compile Include="../../Dependencies.cs" />
     <Compile Include="../../SensorSnapshot.cs" />
     <Compile Include="../../FanAutomation.cs" />
+    <Compile Include="../../FanPresetBuilder.cs" />
   </ItemGroup>
 </Project>
