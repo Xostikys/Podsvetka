@@ -20,6 +20,7 @@ internal sealed class OpenRgb(int port = 6742) : IDisposable
     private NetworkStream stream = null!;
     private Device[] devices = [];
     private readonly Dictionary<int, int[]> applied = [];
+    private readonly HashSet<int> waving = [];
     private const int Version = 3, Count = 0, Describe = 1, Protocol = 40, Name = 50,
         ListChanged = 100, Update = 1050, UpdateMode = 1101;
 
@@ -138,8 +139,11 @@ internal sealed class OpenRgb(int port = 6742) : IDisposable
     }
 
     // One colour per reported zone. An empty array opts the entire controller out.
-    public async Task Apply(int[][] colors, bool verify, CancellationToken token)
+    public async Task Apply(int[][] colors, bool verify, CancellationToken token,
+        int waveDepth = 0, double wavePhase = 0)
     {
+        if (waveDepth is < 0 or > 100 || !double.IsFinite(wavePhase) || wavePhase is < 0 or > 1)
+            throw new InvalidDataException("Проверьте параметры волны.");
         if (colors.Length != devices.Length || await DeviceCount(token) != devices.Length)
             throw new InvalidDataException("Изменился список устройств. Повторите поиск.");
         for (int i = 0; i < devices.Length; i++)
@@ -147,7 +151,8 @@ internal sealed class OpenRgb(int port = 6742) : IDisposable
             var device = devices[i];
             if (colors[i].Length == 0) { applied.Remove(i); continue; }
             var mode = device.Mode ?? throw new InvalidDataException("Неподдерживаемый режим.");
-            if (!verify && applied.TryGetValue(i, out var previous) && previous.SequenceEqual(colors[i])) continue;
+            bool wave = device.Animated && waveDepth > 0;
+            if (!verify && !wave && !waving.Contains(i) && applied.TryGetValue(i, out var previous) && previous.SequenceEqual(colors[i])) continue;
             if (colors[i].Length != device.zones.Length) throw new InvalidDataException("Проверьте зоны.");
             if (!applied.ContainsKey(i) || verify)
             {
@@ -166,9 +171,15 @@ internal sealed class OpenRgb(int port = 6742) : IDisposable
                 int rgb = colors[i][j];
                 for (int k = 0; k < device.zones[j].count; k++)
                 {
-                    data[pos++] = (byte)(rgb >> 16);
-                    data[pos++] = (byte)(rgb >> 8);
-                    data[pos++] = (byte)rgb;
+                    double scale = 1;
+                    if (wave)
+                    {
+                        double phase = (double)k / device.zones[j].count - wavePhase;
+                        scale -= waveDepth * 0.004 * (1 - Math.Cos(Math.Tau * phase));
+                    }
+                    data[pos++] = (byte)Math.Round(((rgb >> 16) & 255) * scale);
+                    data[pos++] = (byte)Math.Round(((rgb >> 8) & 255) * scale);
+                    data[pos++] = (byte)Math.Round((rgb & 255) * scale);
                     pos++;
                 }
             }
@@ -184,6 +195,7 @@ internal sealed class OpenRgb(int port = 6742) : IDisposable
                 await Write(i, UpdateMode, packet, token);
             }
             if (!mode.SingleColor) await Write(i, Update, data, token);
+            if (wave) waving.Add(i); else waving.Remove(i);
             applied[i] = colors[i];
             if (verify)
             {

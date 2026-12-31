@@ -32,6 +32,7 @@ try {
   prefs = JSON.parse(localStorage.getItem("podsvetka-v1")) ?? prefs;
 } catch {}
 // Older installations shared the pump colour with the CPU block.
+prefs.fadeMs ??= 600;
 prefs.colors[6] ??= prefs.colors[1];
 function save() {
   try {
@@ -80,7 +81,7 @@ function lightReason() {
         ? "Полноэкранный режим"
         : "";
 }
-const effects = ["Статичный", "Дыхание", "Спектр"];
+const effects = ["Статичный", "Дыхание", "Спектр", "Световая волна"];
 function lightView() {
   return `<article class="light">
     <div class="row"><h2>${page === 0 ? "Подсветка" : "Схема ПК"}</h2>${toggle("light", prefs.light, "Подсветка")}</div>
@@ -145,6 +146,12 @@ function lighting() {
     <div class="row setting">${prefs.sync ? "Общий цвет" : "Цвет группы"}<input type="color" aria-label="Цвет зоны" value="${outputColor(zone)}" id="color"></div>
     ${check("sync", "Общий цвет зон", prefs.sync)}
     <div class="row setting">Эффект<select id="fx">${effects.map((e, i) => `<option value="${i}" ${i === prefs.effect ? "selected" : ""}>${e}</option>`).join("")}</select></div>
+    ${
+      live
+        ? `<div class="row setting">Плавный переход<select id="fadeMs" aria-label="Плавный переход">${[0, 300, 600, 1200, 2000].map((ms) => `<option value="${ms}" ${prefs.fadeMs === ms ? "selected" : ""}>${ms ? ms + " мс" : "Мгновенно"}</option>`).join("")}</select></div>
+    <p>Переходы и волна работают на устройствах Direct. Волна движется по адресным светодиодам, на одиночном светодиоде меняется яркость. Static и Custom получают конечный цвет.</p>`
+        : ""
+    }
     <p id="spectrumHint" ${prefs.effect === 2 ? "" : "hidden"}>«Спектр» заменяет выбранные цвета на устройствах Direct. Для раздельных цветов выберите «Статичный».</p>
     ${range("brightness", "Общая яркость", 0, 100, "%")}
     ${check("night", "Выключать с 23:00 до 07:00", prefs.night)}
@@ -695,7 +702,8 @@ document.addEventListener("input", ({ target: b }) => {
     all(".zoneList i").forEach(
       (el, i) => (el.style.background = outputColor(i)),
     );
-  } else if (b.id === "fx") {
+  } else if (b.id === "fadeMs") prefs.fadeMs = +b.value;
+  else if (b.id === "fx") {
     prefs.effect = +b.value;
     $("#spectrumHint").hidden = prefs.effect !== 2;
   } else if (b.id === "fault") fault = +b.value;
@@ -738,4 +746,13 @@ setInterval(() => {
   refresh();
 }, 1000);
 
-if (host) setInterval(rgbFrame, 125);
+if (host) {
+  function nextRgbFrame() {
+    rgbFrame();
+    setTimeout(
+      nextRgbFrame,
+      rgb.enabled && (rgb.transition || rgb.playing) ? 40 : 125,
+    );
+  }
+  nextRgbFrame();
+}

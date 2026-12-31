@@ -51,8 +51,14 @@ with sync_playwright() as pw:
     p.click("#applyRgb")
     expect(p.locator("#rgbStatus")).to_contain_text("подтвердил")
     assert p.evaluate('events.filter(m=>m.type==="rgbApply").at(-1).colors')==[[0x8c74d9],[0x46c6b2,0x46c6b2]]
+    def wait_js(predicate,arg=None):
+        for _ in range(90):
+            if p.evaluate(predicate,arg):
+                return
+            p.wait_for_timeout(40)
+        raise AssertionError(predicate)
     def check_frame(colors):
-        p.wait_for_function('expected => JSON.stringify(events.filter(m=>m.type==="rgbApply").at(-1).colors)===JSON.stringify(expected)',arg=colors)
+        wait_js('expected => JSON.stringify(events.filter(m=>m.type==="rgbApply").at(-1).colors)===JSON.stringify(expected)',arg=colors)
     # Both headers follow the same group until one gets a direct colour.
     p.select_option('[data-map="1"][data-index="1"]',"0")
     p.fill('[data-output="1"][data-index="1"]',"#ff0000")
@@ -69,10 +75,24 @@ with sync_playwright() as pw:
     p.click('.zoneList [data-zone="0"]')
     expect(p.locator(".groupHint")).to_contain_text("ARGB Header")
     assert p.evaluate("bindOutputs([...rgb.devices].reverse())[0]")==[0,"#ff0000"]
+    p.select_option("#fadeMs","300")
+    p.select_option("#fx","3")
+    wait_js('()=>events.some(m=>m.type==="rgbApply" && m.waveDepth===100 && m.verify)')
+    p.select_option("#fx","0")
+    wait_js('()=>events.filter(m=>m.type==="rgbApply").at(-1).waveDepth===0')
+    before=p.evaluate("events.length")
     p.fill('.rgbDevice [data-level="0"][data-index="0"]',"0")
     check_frame([[0],[0xd9,0xd90000]])
+    # Simulate dragging through multiple targets before a fade can finish.
+    for percent in [90,80,70,60]:
+        p.fill('.rgbDevice [data-level="1"][data-index="0"]',str(percent))
+        p.wait_for_timeout(85)
+    assert p.evaluate('events.filter(m=>m.type==="rgbApply").at(-1).colors[1][0]') < 217
     p.fill('.rgbDevice [data-level="1"][data-index="0"]',"50")
     check_frame([[0],[0x6c,0xd90000]])
+    assert p.evaluate('n=>events.slice(n).some(m=>m.type==="rgbApply" && !m.verify && m.colors[1][0]>108 && m.colors[1][0]<217)',before)
+    expect(p.locator("#rgbStatus")).to_have_text("OpenRGB подтвердил цвет")
+    p.select_option("#fadeMs","0")
     expect(p.locator('.split [data-level="1"][data-index="0"]')).to_have_value("50")
     p.select_option('[data-map="1"][data-index="1"]',"6")
     p.click('.zoneList [data-zone="6"]')
@@ -83,8 +103,7 @@ with sync_playwright() as pw:
     check_frame([[0x8c74d9],[0x6c,0xd90000]])
     p.click('[data-toggle="light"]')
     expect(p.locator("#effect")).to_have_text("Выключено")
-    p.wait_for_timeout(300)
-    assert p.evaluate('events.filter(m=>m.type==="rgbApply").at(-1).colors')==[[0],[0,0]]
+    check_frame([[0],[0,0]])
     expect(p.locator("#rgbStatus")).to_contain_text("выключение")
     p.click('[data-toggle="light"]')
     expect(p.locator("#rgbStatus")).to_have_text("OpenRGB подтвердил цвет")

@@ -261,7 +261,7 @@ function hardwareLights() {
   const controls = rgb.devices
     .map(
       (d, i) => `<div class="rgbDevice">
-    <label><input type="checkbox" data-controller="${i}" ${rgb.selected[i] ? "checked" : ""} ${!d.zones.length || rgb.enabled ? "disabled" : ""}> ${escapeHtml(d.name)} · ${escapeHtml(d.mode || "Нет режима")} ${d.animated ? "" : "· без анимации"}</label>
+    <label><input type="checkbox" data-controller="${i}" ${rgb.selected[i] ? "checked" : ""} ${!d.zones.length || rgb.enabled ? "disabled" : ""}> ${escapeHtml(d.name)} · ${escapeHtml(d.mode || "Нет режима")} ${d.animated ? "· плавные переходы" : "· без анимации"}</label>
     ${
       !d.zones.length
         ? "<p>Нет доступных светодиодов или совместимого режима</p>"
@@ -406,16 +406,32 @@ function rgbFrame() {
       : [],
   );
   const key = JSON.stringify([level, prefs.effect, outputs]);
-  const verify = rgb.key !== key;
-  if (
-    !verify &&
-    (!level ||
-      prefs.effect === 0 ||
-      !rgb.devices.some((d, i) => d.animated && rgb.selected[i]))
-  ) {
+  const direct = rgb.devices.some((d, i) => d.animated && rgb.selected[i]);
+  const changed = rgb.key !== key;
+  if (changed) {
+    // Retarget from the last transmitted frame, including a partially completed fade.
+    // A moving slider changes the target on every frame. Carry elapsed time
+    // forward so the lights follow the drag instead of waiting for release.
+    const elapsed = rgb.transition ? Math.min(80, now - rgb.checked) : 0;
+    rgb.transition =
+      rgb.key && direct && prefs.fadeMs
+        ? { from: rgb.sent, wave: rgb.waveDepth, start: now - elapsed }
+        : null;
+    rgb.key = key;
+  }
+  rgb.playing = !!level && prefs.effect !== 0 && direct;
+  if (!changed && !rgb.transition && !rgb.playing) {
     if (now - rgb.checked > 5000) checkRgb(now);
     return;
   }
+  const fade = rgb.transition;
+  const t =
+    !fade || !prefs.fadeMs ? 1 : Math.min(1, (now - fade.start) / prefs.fadeMs);
+  const verify = t === 1 && (changed || !!fade);
+  const mix = (from, to) => Math.round(from + (to - from) * t);
+  if (t === 1) rgb.transition = null;
+  const wave = rgb.playing && prefs.effect === 3 ? 100 : 0;
+  rgb.waveDepth = fade ? mix(fade.wave, wave) : wave;
   const scale =
     prefs.effect === 1
       ? level * (0.56 + 0.44 * Math.cos((now * Math.PI) / 3000))
@@ -435,18 +451,35 @@ function rgbFrame() {
       );
     }, 0);
   };
+  rgb.sent = outputs.map((map, i) =>
+    map.map((entry, j) => {
+      const animated = rgb.devices[i].animated;
+      const goal = encode(entry, animated);
+      if (!fade || t === 1) return goal;
+      const from = fade.from[i][j];
+      if (!animated) return from;
+      return [16, 8, 0].reduce(
+        (value, shift) =>
+          value * 256 + mix((from >> shift) & 255, (goal >> shift) & 255),
+        0,
+      );
+    }),
+  );
   rgb.busy = true;
-  rgb.key = key;
   rgb.verifying = verify;
   rgb.dark =
     level === 0 || outputs.every((map) => map.every(([, pct]) => !pct));
   rgb.checked = now;
+  if (changed && fade) {
+    rgb.status = "Плавный переход…";
+    updateHardwareStatus();
+  }
   send({
     type: "rgbApply",
     verify,
-    colors: outputs.map((map, i) =>
-      map.map((hex) => encode(hex, rgb.devices[i].animated)),
-    ),
+    colors: rgb.sent,
+    waveDepth: rgb.waveDepth,
+    wavePhase: (now % 3200) / 3200,
   });
 }
 function checkRgb(now) {
@@ -538,6 +571,8 @@ document.addEventListener("click", (e) => {
       return;
     rgb.enabled = !rgb.enabled;
     rgb.key = null;
+    rgb.transition = null;
+    rgb.playing = false;
     rgb.status = rgb.enabled
       ? "Передача в OpenRGB…"
       : "Синхронизация остановлена. Последний цвет сохранён.";
@@ -571,7 +606,6 @@ document.addEventListener("input", ({ target }) => {
     prefs.outputLevels[rgb.keys[i]] = rgb.levels[i];
     save();
   }
-  rgbFrame();
 });
 document.addEventListener("change", ({ target }) => {
   const d = target.dataset;

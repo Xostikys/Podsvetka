@@ -20,6 +20,9 @@ await client.Apply([[0x123456, 0xabcdef], [0xfe0102]], true, ct);
 Check(updates == 3);
 await client.Apply([[0, 0], []], true, ct);
 Check(updates == 4);
+await client.Apply([[0xff0000,0],[]],false,ct,100,0);
+await client.Apply([[0xff0000,0],[]],false,ct,100,0.5);
+await client.Apply([[0xff0000,0],[]],false,ct);
 changed = true;
 try
 {
@@ -28,7 +31,7 @@ try
 }
 catch (InvalidDataException) { }
 await server;
-Check(updates == 4);
+Check(updates == 7);
 Console.WriteLine("Passed SDK discovery, two zones, static mode, readback, off, exclusion and hotplug.");
 
 void Check(bool ok)
@@ -79,8 +82,15 @@ async Task Serve()
                 Check(index == 0 && data.Length == 18 && BitConverter.ToInt32(data)==18 &&
                       BitConverter.ToUInt16(data,4)==3);
                 direct = data[6..];
-                Check(direct.SequenceEqual(updates == 1 ?
-                    new byte[]{18,52,86,0,18,52,86,0,171,205,239,0} : new byte[12]));
+                byte[] expected = updates switch
+                {
+                    1 => [18,52,86,0,18,52,86,0,171,205,239,0],
+                    4 => [255,0,0,0,51,0,0,0,0,0,0,0],
+                    5 => [51,0,0,0,255,0,0,0,0,0,0,0],
+                    6 => [255,0,0,0,255,0,0,0,0,0,0,0],
+                    _ => new byte[12]
+                };
+                Check(direct.SequenceEqual(expected));
                 updates++;
                 continue;
             default: throw new Exception("Unexpected operation " + id);

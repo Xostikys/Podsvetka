@@ -133,7 +133,9 @@ internal sealed partial class Dashboard
             else
             {
                 int[][] colors = message.GetProperty("colors").Deserialize<int[][]>() ?? [];
-                await rgb.Apply(colors, message.GetProperty("verify").GetBoolean(), timeout.Token);
+                await rgb.Apply(colors, message.GetProperty("verify").GetBoolean(), timeout.Token,
+                    message.TryGetProperty("waveDepth", out var depth) ? depth.GetInt32() : 0,
+                    message.TryGetProperty("wavePhase", out var phase) ? phase.GetDouble() : 0);
             }
             if (session == rgbGeneration) Send(new { type = "rgbAck", action });
         }
