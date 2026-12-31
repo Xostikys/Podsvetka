@@ -111,6 +111,12 @@ function tuneDraft() {
   );
   profile.hyst = Math.min(8, profile.hyst + Math.floor(spread / 4));
   profile.down = Math.min(20, profile.down + Math.floor(spread / 2));
+  if (current().temps) {
+    profile.temps = [...current().temps];
+    profile.curve = profile.temps.map((t) =>
+      Math.round(interpolatePoint(baseTemps(editing), profile.curve, t)),
+    );
+  }
   draftsForFan(true)[editing] = profile;
   tuneNote =
     "Кривая рассчитана по " +
@@ -384,20 +390,74 @@ function cooling() {
       <p>Настройки сохраняются отдельно для каждого профиля и канала.</p>
     </article></div>`;
 }
+function baseTemps(profile) {
+  return profile === 2 ? [25, 35, 45, 55, 63, 70] : [25, 40, 55, 65, 73, 78];
+}
+function interpolatePoint(ts, speeds, t) {
+  const i = ts.findIndex((v) => v >= t);
+  if (i < 0) return speeds.at(-1);
+  if (!i) return speeds[0];
+  return (
+    speeds[i - 1] +
+    ((speeds[i] - speeds[i - 1]) * (t - ts[i - 1])) / (ts[i] - ts[i - 1])
+  );
+}
+function availableTemps() {
+  const ts = curveTemps(),
+    result = [];
+  if (ts.length < 12)
+    for (let t = 29; t < ts.at(-2); t++) {
+      if (ts.every((v) => Math.abs(t - v) >= 4)) result.push(t);
+    }
+  return result;
+}
+function pointToolbar() {
+  const options = availableTemps();
+  const extra = curveTemps().filter((t) => !baseTemps(editing).includes(t));
+  const select = (id, list) =>
+    `<select aria-label="${id === "insertTemp" ? "Температура новой точки" : "Удаляемая точка"}" id="${id}">${list.map((t) => `<option value="${t}">${t} °C</option>`).join("")}</select>`;
+  return `<div class="pointTools"><span>${curveTemps().length} / 12 точек</span>
+    ${options.length ? select("insertTemp", options) + '<button class="link" id="insertPoint">+ Добавить точку</button>' : ""}
+    ${extra.length ? select("deleteTemp", extra) + '<button class="link" id="deletePoint">Удалить точку</button>' : ""}</div>`;
+}
+function changePoints(add) {
+  const t = Number($(add ? "#insertTemp" : "#deleteTemp").value);
+  if (
+    add
+      ? !availableTemps().includes(t)
+      : baseTemps(editing).includes(t) || !curveTemps().includes(t)
+  )
+    return;
+  const draft = draftsForFan(true)[editing];
+  const ts = (draft.temps ??= baseTemps(editing));
+  const i = ts.findIndex((v) => v >= t);
+  if (add) {
+    draft.curve.splice(i, 0, Math.round(interpolatePoint(ts, draft.curve, t)));
+    ts.splice(i, 0, t);
+  } else {
+    draft.curve.splice(i, 1);
+    ts.splice(i, 1);
+  }
+  tuneNote = "Черновик сохранён. Для передачи создайте профили заново.";
+  save();
+  render();
+  if (add) $(`[data-speed="${i}"]`).focus({ preventScroll: true });
+}
 function draftPanel() {
   return `<div class="dashboard"><article>
     <div class="row"><h2>Кривая вентиляторов</h2><select id="draftProfile" aria-label="Редактируемый профиль">${Engine.profiles.map((name, i) => `<option value="${i}" ${editing === i ? "selected" : ""}>${name}</option>`).join("")}</select></div>
     <div class="row setting draftFan"><label for="draftFan">Вентилятор</label><select id="draftFan"></select><output id="fanRPM"></output></div>
     <svg id="curve" viewBox="0 0 550 320"></svg>
+    ${pointToolbar()}
     <div class="pointControls">${curveTemps()
-      .slice(0, 5)
+      .slice(0, -1)
       .map(
         (t, i) =>
           `<label>${t} °C <output></output><input type="range" aria-label="Скорость при ${t} °C" data-speed="${i}" min="${speedMin(i)}" max="100"></label>`,
       )
       .join("")}</div>
     <div class="legend"><span>${dot("#55dfbe")}Скорость, %</span><span>${dot("#325c55")}Гистерезис</span></div>
-    <p>Минимум ${speedMin(0)}%, предпоследняя точка от 85%, последняя закреплена на 100%. Соседние точки подстраиваются. Каналы GPU и помпы исключены. Для отдельных кривых выберите вентилятор платы.</p>
+    <p>${speedMin(0) === 20 ? "До 55 °C можно задать от 20%. При создании профиля калибровка может повысить минимум." : "Минимум " + speedMin(0) + "%."} Шаг между точками от 4 °C. Последние две точки защищены минимумами 85% и 100%.</p>
     </article><article><h2>Настройки кривой</h2>
     <p id="draftReading"></p>
     <button class="wide tune" id="tuneDraft">Автонастройка кривой</button>
@@ -412,11 +472,7 @@ function draftPanel() {
     </article></div>`;
 }
 const curveTemps = () =>
-  live
-    ? editing === 2
-      ? [25, 35, 45, 55, 63, 70]
-      : [25, 40, 55, 65, 73, 78]
-    : Engine.temps;
+  live ? (current().temps ?? baseTemps(editing)) : Engine.temps;
 function draftReading() {
   if (!$("#draftReading")) return;
   const ts = curveTemps(),
@@ -430,19 +486,14 @@ function draftReading() {
     return;
   }
   const t = Math.max(...temps),
-    i = ts.findIndex((v) => v >= t);
-  const target =
-    i < 0
-      ? 100
-      : i === 0
-        ? a[0]
-        : a[i - 1] +
-          ((a[i] - a[i - 1]) * (t - ts[i - 1])) / (ts[i] - ts[i - 1]);
+    target = interpolatePoint(ts, a, t);
   $("#draftReading").textContent =
     "Расчёт по кривой · " + number(t) + " °C → " + number(target) + "%";
 }
 function speedMin(i) {
-  return i === 4 ? 85 : [40, 50, 70, 40][editing];
+  const ts = curveTemps();
+  if (i === ts.length - 2) return 85;
+  return [ts[i] < 55 ? 20 : 40, 50, 70, ts[i] < 55 ? 20 : 40][editing];
 }
 function curve() {
   all("[data-speed]").forEach((b) => {
@@ -481,7 +532,7 @@ function curve() {
             (
               t,
               i,
-            ) => `<circle cx="${x(t)}" cy="${y(c.curve[i])}" r="7" stroke="#56debf" stroke-width="3" fill="#16181d" ${i < 5 ? `data-point="${i}" tabindex="0" role="slider" aria-label="${t} °C" aria-valuenow="${c.curve[i]}"` : ""}/>
+            ) => `<circle cx="${x(t)}" cy="${y(c.curve[i])}" r="7" stroke="#56debf" stroke-width="3" fill="#16181d" ${i < temperatures.length - 1 ? `data-point="${i}" tabindex="0" role="slider" aria-label="${t} °C" aria-valuenow="${c.curve[i]}"` : ""}/>
       <text x="${x(t)}" y="${y(c.curve[i]) - 14}" text-anchor="middle">${c.curve[i]}%</text>`,
           )
           .join(""));
@@ -491,7 +542,7 @@ function movePoint(i, v) {
   if (live) {
     a[i] = Math.max(speedMin(i), Math.min(100, Math.round(v)));
     for (let k = i - 1; k >= 0; k--) a[k] = Math.min(a[k], a[k + 1]);
-    for (let k = i + 1; k < 5; k++) a[k] = Math.max(a[k], a[k - 1]);
+    for (let k = i + 1; k < a.length - 1; k++) a[k] = Math.max(a[k], a[k - 1]);
     tuneNote = "";
     $("#tuneNote").textContent =
       "Изменения в черновике. Для передачи создайте профили заново.";
@@ -814,6 +865,8 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("button,[data-zone]");
   if (!b) return;
   if (b.id === "tuneDraft") return tuneDraft();
+  if (live && ["insertPoint", "deletePoint"].includes(b.id))
+    return changePoints(b.id === "insertPoint");
   if (b.id === "resetDraft") {
     draftsForFan(true)[editing] = defaultDraft(editing);
     tuneNote = "";

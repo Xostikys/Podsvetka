@@ -156,6 +156,21 @@ with sync_playwright() as pw:
     assert int(p.input_value('[data-speed="2"]'))>60
     drag_control('[data-field="hyst"]',50,0)
     assert int(p.input_value('[data-field="hyst"]'))>4
+    p.fill('[data-speed="1"]',"30")
+    expect(p.locator('[data-speed="0"]')).to_have_value("30")
+    for t in (29,33,44,48,60,69):
+        p.select_option("#insertTemp",str(t))
+        p.click("#insertPoint")
+    expect(p.locator("[data-speed]")).to_have_count(11)
+    assert not p.locator("#insertPoint").count()
+    p.fill('[data-speed="1"]',"25")
+    p.select_option("#deleteTemp","44")
+    p.click("#deletePoint")
+    expect(p.locator("[data-point]")).to_have_count(10)
+    p.select_option("#draftProfile","1")
+    expect(p.locator("[data-point]")).to_have_count(5)
+    p.select_option("#draftProfile","0")
+    expect(p.locator('[data-speed="1"]')).to_have_value("25")
     p.evaluate("liveFans()")
     p.select_option("#draftFan","/lpc/board/fan/3")
     expect(p.locator('[data-speed="0"]')).to_have_value("40")
@@ -163,6 +178,7 @@ with sync_playwright() as pw:
     expect(p.locator("#tuneNote")).to_contain_text("рассчитана")
     p.click("#generateFans")
     values=p.evaluate('events.filter(m=>m.type==="fanGenerate").at(-1).curves')
+    assert values['individual']['/lpc/board/fan/0'][0]['temps']==[25,29,33,40,48,55,60,65,69,73,78]
     assert values['selected']=='/lpc/board/fan/3'
     assert values['individual']['/lpc/board/fan/0'][0]['curve']!=values['individual']['/lpc/board/fan/3'][0]['curve']
     p.evaluate("""receive({type:'sensors',temps:[0,59,null,null],board:31,drive:39,fans:[]})""")

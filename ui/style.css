@@ -874,6 +874,21 @@ input::-webkit-slider-thumb {
 #curve text {
   pointer-events: none;
 }
+.pointTools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.pointTools span {
+  margin-right: auto;
+}
+.pointTools select {
+  padding: 6px 9px;
+}
 .pointControls {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));

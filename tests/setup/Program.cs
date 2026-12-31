@@ -124,3 +124,28 @@ Check(pairs[1]!["Points"]![2]!.ToString()=="55,58");
 Check(pairs[4]!["Points"]![2]!.ToString()=="55,72");
 Check(pairs[4]!["HysteresisConfig"]!["ResponseTimeDown"]!.GetValue<int>()==15);
 Console.WriteLine("Passed independent curves and hysteresis per tachometer.");
+
+var lowSeed = System.Text.Json.Nodes.JsonNode.Parse(seed)!;
+var first = lowSeed["FanControl"]!["Controls"]![0]!;
+first["SelectedStart"]=19;
+first["SelectedStop"]=15;
+first["Calibration"]=JsonSerializer.SerializeToNode(new int[][]{[10,0],[20,450],[25,510],[40,650],[100,1300]});
+var low = new FanPresetBuilder(lowSeed.ToJsonString(),live,pump);
+Check(low.Channels.Single().Floor==25);
+var extended = new FanPresetBuilder.Draft([20,22,25,30,31,34,40,50,73,80,86,100],4,10,
+    [25,29,33,40,44,48,55,60,65,69,73,78]);
+var graphs = drafts.common.ToArray();
+graphs[0]=extended;
+var adjusted=FanPresetBuilder.ParseDrafts(JsonSerializer.Serialize(new {common=graphs,individual=new {},selected=""}));
+var extraPoints=low.Build(0,[0],adjusted)["FanControl"]!["FanCurves"]![1]!["Points"]!;
+Check(extraPoints.AsArray().Count==12 && extraPoints[0]!.ToString()=="25,25" &&
+    extraPoints[3]!.ToString()=="40,30" && extraPoints[11]!.ToString()=="78,100");
+first["SelectedStart"]=0;
+Check(new FanPresetBuilder(lowSeed.ToJsonString(),live,pump).Channels.Single().Floor==40);
+graphs[1]=extended;
+graphs[2]=new([70,75,78,80,92,95,100],3,6,[25,30,35,45,55,63,70]);
+var different=FanPresetBuilder.ParseDrafts(JsonSerializer.Serialize(new {common=graphs,individual=new {},selected=""}));
+Check(low.Build(2,[0],different)["FanControl"]!["FanCurves"]![1]!["Points"]!.AsArray().Count==7);
+Check(!(extended with {temps=[25,26,33,40,44,48,55,60,65,69,73,78]}).Valid(0));
+Check(!(extended with {temps=null}).Valid(0));
+Console.WriteLine("Passed extra points, variable game graph and calibrated sub-40% output.");
