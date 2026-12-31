@@ -8,9 +8,22 @@ namespace Podsvetka;
 internal static class Program
 {
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        if (args is ["--sensors", var key] && Guid.TryParseExact(key, "N", out _))
+        {
+            SensorWorker.Run(key);
+            return;
+        }
+        using var guard = new Mutex(true, @"Local\PodsvetkaDesktop", out bool first);
+        if (!first) { MessageBox.Show("Podsvetka уже запущена. Проверьте значок в трее."); return; }
         ApplicationConfiguration.Initialize();
+        if (args.Contains("--setup") || !Components.WebViewReady())
+        {
+            using var setup = new ComponentWizard();
+            setup.ShowDialog();
+            if (!Components.WebViewReady()) return;
+        }
         Application.Run(new Dashboard());
     }
 }
@@ -27,12 +40,13 @@ internal sealed partial class Dashboard : Form
     private readonly ToolStripMenuItem lights = new("Подсветка");
     private readonly ToolStripMenuItem[] profiles;
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 1000 };
-    private bool monitoring, busy, fullscreen;
-    private int generation;
+    private bool monitoring, fullscreen;
+    private CancellationTokenSource? sensorSession;
+
 
     public Dashboard()
     {
-        Text = "Podsvetka 0.2";
+        Text = "Podsvetka 0.3";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(980, 680);
@@ -109,17 +123,28 @@ internal sealed partial class Dashboard : Form
         var msg = doc.RootElement;
         switch (msg.GetProperty("type").GetString())
         {
+            case "components":
+                BeginInvoke(ManageComponents);
+                break;
+            case "openRgb":
+                BeginInvoke(StartRgb);
+                break;
+            case "sensorAccess":
+                BeginInvoke(() => { if (monitoring) StartSensors(true); });
+                break;
             case "hardware":
                 DiscoverHardware();
                 break;
             case "rgbScan": case "rgbApply": case "rgbCheck":
                 RgbCommand(msg.GetProperty("type").GetString()!, msg);
                 break;
+            case "fanChoose": case "fanOpen": case "fanRefresh":
             case "fanConnect": case "fanBind": case "fanClear": case "fanApply":
                 var action = msg.GetProperty("type").GetString()!;
                 int profile = msg.GetProperty("index").GetInt32();
                 // Modal dialogs must run after WebView2 has returned from its callback.
-                BeginInvoke(() => FanCommand(action, profile));
+                string? choice = msg.TryGetProperty("choice", out var selected) ? selected.GetString() : null;
+                BeginInvoke(() => FanCommand(action, profile, choice));
                 break;
             case "record":
             case "stop":
@@ -134,22 +159,21 @@ internal sealed partial class Dashboard : Form
                 }
                 break;
             case "source":
-                generation++;
                 monitoring = msg.GetProperty("live").GetBoolean();
-                wmiError = null;
+                StartSensors(false);
                 DisconnectRgb();
                 break;
             case "status":
                 var active = msg.GetProperty("profile").GetInt32();
                 for (int i=0; i<profiles.Length; i++) profiles[i].Checked = i == active;
                 lights.Checked = msg.GetProperty("light").GetBoolean();
-                string mode = msg.GetProperty("live").GetBoolean() ? "WMI" : "Симуляция";
+                string mode = msg.GetProperty("live").GetBoolean() ? "ПК" : "Симуляция";
                 info.Text = tray.Text = $"{mode} · CPU {msg.GetProperty("cpu")}° · GPU {msg.GetProperty("gpu")}°";
                 break;
         }
     }
 
-    private async void Poll(object? sender, EventArgs args)
+    private void Poll(object? sender, EventArgs args)
     {
         var active = IsFullscreen();
         if (fullscreen != active)
@@ -159,29 +183,26 @@ internal sealed partial class Dashboard : Form
         }
         if (!monitoring) return;
         Send(systemLoad.Read());
-        if (busy) return;
-        var request = generation;
-        busy = true;
+    }
+
+    private async void StartSensors(bool elevated)
+    {
+        sensorSession?.Cancel();
+        if (!monitoring) return;
+        using var session = new CancellationTokenSource();
+        sensorSession = session;
         try
         {
-            var result = await Task.Run(Sensors.Read);
-            if (request == generation)
-            {
-                wmiError = null;
-                Send(result);
-            }
+            await SensorWorker.Receive(elevated, Send, session.Token);
         }
-        catch (Exception ex) when (ex is System.Management.ManagementException or COMException
-                                    or UnauthorizedAccessException or TimeoutException)
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or System.ComponentModel.Win32Exception
+            or InvalidOperationException or UnauthorizedAccessException or JsonException)
         {
-            if (request != generation) return;
-            string reason = ex is UnauthorizedAccessException or System.Management.ManagementException { ErrorCode: System.Management.ManagementStatus.AccessDenied }
-                ? "Нет доступа к WMI LibreHardwareMonitor."
-                : "Нет датчиков WMI. Запустите LibreHardwareMonitor с поддержкой WMI.";
-            if (wmiError != reason) Send(new { type = "wmiError", reason });
-            wmiError = reason;
+            if (session.IsCancellationRequested) return;
+            if (elevated) { StartSensors(false); return; }
+            Send(new { type = "sensorError", reason = "Датчики не отвечают. Проверьте PawnIO в разделе «Компоненты»." });
         }
-        finally { busy = false; }
+        finally { if (sensorSession == session) sensorSession = null; }
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -203,6 +224,7 @@ internal sealed partial class Dashboard : Form
     {
         if (disposing)
         {
+            sensorSession?.Cancel();
             timer.Dispose();
             DisconnectRgb();
             try { telemetry.Dispose(); }

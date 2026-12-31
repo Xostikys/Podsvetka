@@ -802,3 +802,21 @@ p + h2 {
     gap: 4px;
   }
 }
+.hwStrip button:nth-child(3) {
+  max-width: 31%;
+}
+.setting select {
+  max-width: 60%;
+}
+@media (max-width: 1150px) {
+  .hwStrip {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .hwStrip button:first-child {
+    flex-basis: 100%;
+  }
+  .hwStrip button:nth-child(3) {
+    max-width: 40%;
+  }
+}

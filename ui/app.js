@@ -317,9 +317,10 @@ document.addEventListener("keydown", (e) => {
 });
 function advanced() {
   return `<div class="split"><article><h2>Источник данных</h2>
-    <p>Симуляция создаёт тестовые температуры и обороты. Для мониторинга Windows запустите LibreHardwareMonitor с доступным WMI.</p>
+    <p>Симуляция создаёт тестовые температуры и обороты. В режиме «Этот ПК» датчики читает встроенная библиотека LibreHardwareMonitor. Отдельная программа не нужна.</p>
     <div class="segments"><button data-live="0" class="${live ? "" : "selected"}">Симуляция</button><button data-live="1" class="${live ? "selected" : ""}" ${host ? "" : "disabled"}>Этот ПК</button></div>
     <p id="status"></p>
+    ${live ? sensorButton() : ""}
     ${live ? ["Плата", "Видеокарта", "Процессор"].map((label, i) => `<div class="row setting"><strong>${label}</strong><span>${escapeHtml(machine[["board", "gpu", "cpu"][i]] || "—")}</span></div>`).join("") : ""}
     ${live ? '<button class="wide" id="diagnostics">Сохранить отчёт об устройствах</button>' : ""}
     <h2>Телеметрия</h2>
@@ -378,9 +379,12 @@ function fresh() {
 function refresh() {
   const fail = states.find((s) => s.reason);
   const message = live
-    ? !fresh() || !values().some(Number.isFinite)
+    ? !fresh() || !Number.isFinite(values()[0])
       ? page === 0 || page === 3
-        ? wmiIssue || "Температуры недоступны. Проверьте LibreHardwareMonitor."
+        ? sensorIssue ||
+          (fresh()
+            ? "Температура CPU недоступна. Проверьте PawnIO и расширенный доступ в разделе «Телеметрия и ML»."
+            : "Проверка датчиков…")
         : ""
       : ""
     : fail
@@ -404,8 +408,8 @@ function refresh() {
     $("#export").disabled = !logs.length;
     $("#status").textContent = live
       ? fresh()
-        ? "WMI подключён"
-        : "Ожидание WMI"
+        ? "Встроенный монитор подключён"
+        : "Ожидание датчиков"
       : "Источник · Симуляция";
   }
   paintLight();
@@ -448,7 +452,7 @@ function step(dt) {
 function record(v) {
   const base = [
     new Date().toISOString(),
-    live ? "wmi" : "simulation",
+    live ? "lhm" : "simulation",
     ...v,
     Engine.profiles[prefs.profile],
     +full,

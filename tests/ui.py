@@ -21,6 +21,16 @@ with sync_playwright() as pw:
     p.goto(f"http://127.0.0.1:{server.server_port}/")
     p.wait_for_selector(".tower")
     assert p.locator(".fan").count() == 0
+    p.click(".hwStrip [data-components]")
+    assert p.evaluate('events.some(m=>m.type==="components")')
+    p.evaluate("receive({type:'packages',pawn:true,rgb:true});receive({type:'rgbError',reason:'Offline'})")
+    p.click('nav [data-page="2"]')
+    p.click("#startRgb")
+    assert p.evaluate('events.some(m=>m.type==="openRgb")')
+    p.click('nav [data-page="3"]')
+    p.click("[data-sensors]")
+    assert p.evaluate('events.some(m=>m.type==="sensorAccess")')
+    p.click('nav [data-page="0"]')
     p.evaluate("""receive({type:'machine', board:'Test Mainboard',cpu:'CPU',gpu:'Test GPU'});
         receive({type:'load',cpu:34,ram:55});
         receive({type:'rgbDevices',devices:[
@@ -42,7 +52,10 @@ with sync_playwright() as pw:
     p.click('[data-toggle="light"]')
     p.evaluate("receive({type:'rgbError',reason:'Connection lost'})")
     expect(p.locator("#rgbStatus")).to_contain_text("Connection lost")
-    p.evaluate("receive({type:'fans',enabled:true,names:['Silent.json',null,null,null]})")
+    p.evaluate("receive({type:'fans',enabled:true,names:['Silent.json',null,null,null],options:['Silent.json','Games.json']})")
+    p.click('nav [data-page="1"]')
+    p.select_option('[data-choice="2"]',"1")
+    assert p.evaluate('events.filter(m=>m.type==="fanChoose").at(-1).choice') == "Games.json"
     p.click('[data-profile="0"]')
     assert p.evaluate('events.filter(m=>m.type==="fanApply").at(-1).index')==0
     p.click('[data-profile="1"]')

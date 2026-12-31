@@ -10,11 +10,61 @@ internal sealed partial class Dashboard
     private OpenRgb? rgb;
     private bool rgbBusy;
     private int rgbGeneration;
-    private string? wmiError;
+    private bool configuring;
+
+    private void ManageComponents()
+    {
+        if (configuring) return;
+        configuring = true;
+        try
+        {
+            sensorSession?.Cancel();
+            using var wizard = new ComponentWizard();
+            wizard.ShowDialog(this);
+            if (!IsDisposed && monitoring)
+            {
+                DiscoverHardware();
+                StartSensors(false);
+                Send(new { type = "configured" });
+            }
+        }
+        finally { configuring = false; }
+    }
+
+    private void StartRgb()
+    {
+        if (!monitoring || configuring) return;
+        if (Components.Running("OpenRGB"))
+        {
+            Send(new { type = "rgbError", reason = "OpenRGB уже запущен. В нём выберите SDK Server → Start Server и повторите поиск." });
+            return;
+        }
+        var path = Components.Find("OpenRGB");
+        if (path == null)
+        {
+            Send(new { type = "rgbError", reason = "OpenRGB не найден. Откройте «Компоненты»." });
+            return;
+        }
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path)
+            {
+                WorkingDirectory = Path.GetDirectoryName(path)!,
+                Arguments = "--gui --server --server-host 127.0.0.1 --server-port 6742 --noautoconnect",
+                UseShellExecute = true
+            });
+            Send(new { type = "rgbStarting" });
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Send(new { type = "rgbError", reason = "Не удалось запустить OpenRGB. " + e.Message });
+        }
+    }
 
     private async void DiscoverHardware()
     {
         Send(fanProfiles.Status());
+        Send(new { type = "packages", rgb = Components.Ready("rgb"), pawn = Components.Ready("pawn") });
         var machine = await Task.Run(() => new
         {
             type = "machine",
@@ -41,10 +91,10 @@ internal sealed partial class Dashboard
             or System.Runtime.InteropServices.COMException or TimeoutException) { return ""; }
     }
 
-    private void FanCommand(string action, int index)
+    private void FanCommand(string action, int index, string? choice)
     {
         if (!monitoring) return;
-        try { Send(fanProfiles.Handle(this, action, index)); }
+        try { Send(fanProfiles.Handle(this, action, index, choice)); }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException
                 or IOException or UnauthorizedAccessException or ArgumentException)
         {

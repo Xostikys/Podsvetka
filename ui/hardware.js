@@ -3,12 +3,15 @@
 // device indices after a rescan, and never write while viewing the simulator.
 let usage = {},
   machine = {},
-  wmiIssue = "",
+  sensorIssue = "",
   fanState = { names: [] };
-let rgb = {};
+let rgb = {},
+  packages = {},
+  retryUntil = 0;
 function startHardware() {
   rgb = { devices: [], mappings: [], busy: false, enabled: false, status: "" };
-  wmiIssue = "";
+  sensorIssue = "";
+  retryUntil = 0;
   send({ type: "source", live });
   if (live) {
     send({ type: "hardware" });
@@ -33,15 +36,29 @@ function zoneIndex(kind, name) {
 function hardwareMessage(data) {
   if (!live) return;
   switch (data.type) {
+    case "packages":
+      packages = data;
+      render();
+      return;
+    case "configured":
+      if (!rgb.enabled) scanRgb();
+      render();
+      return;
+    case "rgbStarting":
+      retryUntil = Date.now() + 25000;
+      rgb.status = "Запуск OpenRGB… Ожидаю SDK Server.";
+      rgb.busy = true;
+      updateHardwareStatus();
+      return;
     case "load":
       usage = data;
       paintUsage();
       return;
-    case "wmiError":
-      wmiIssue = data.reason;
+    case "sensorError":
+      sensorIssue = data.reason;
       return;
     case "sensors":
-      wmiIssue = "";
+      sensorIssue = "";
       return;
     case "machine":
       machine = data;
@@ -50,6 +67,7 @@ function hardwareMessage(data) {
       fanState = data;
       break;
     case "rgbDevices":
+      retryUntil = 0;
       rgb.busy = false;
       rgb.devices = data.devices;
       rgb.mappings = data.devices.map((d) =>
@@ -73,6 +91,13 @@ function hardwareMessage(data) {
       }
       return;
     case "rgbError":
+      if (Date.now() < retryUntil) {
+        rgb.status = "Ожидаю OpenRGB… Завершите настройку в его окне.";
+        rgb.busy = true;
+        updateHardwareStatus();
+        return;
+      }
+      retryUntil = 0;
       rgb = {
         devices: [],
         mappings: [],
@@ -128,6 +153,7 @@ function hardwareStrip() {
     return '<div class="simNote">Симуляция · Настройки не передаются на ПК.</div>';
   return `<div class="hwStrip">
     <button data-page="3">${icon("pc-case")}<span id="devices"></span></button>
+    <button data-components>${icon("settings-2")}Компоненты</button>
     <button data-page="1">${icon("fan")}<span id="fanInfo"></span></button>
     <button data-page="2">${icon("lightbulb")}<span id="rgbInfo"></span></button>
   </div>`;
@@ -157,7 +183,9 @@ function hardwareLights() {
   return `<article class="connection"><div class="row"><h2>OpenRGB · Этот ПК</h2>
     <button class="link" id="scan" ${rgb.enabled || rgb.busy ? "disabled" : ""}>${icon("rotate-ccw", 15)} Повторить поиск</button></div>
     <p id="rgbStatus" role="status"></p>
-    ${controls || "<p>Откройте OpenRGB → SDK Server → Start Server. Если устройства нет в самом OpenRGB, проверьте его совместимость и подключение хаба.</p>"}
+    ${!controls && !rgb.busy ? (packages.rgb ? '<button class="wide" id="startRgb">Запустить OpenRGB с локальным сервером</button>' : '<button class="wide" data-components>Установить OpenRGB</button>') : ""}
+    ${lightReason() ? `<p>Команда выключения · ${lightReason()}. ${prefs.profile === 3 ? '<button data-profile="1" class="link">Перейти на «Баланс»</button>' : ""}</p>` : ""}
+    ${controls || "<p>Если OpenRGB уже запущен, включите в нём SDK Server → Start Server. Проверьте обнаруженные устройства и подключение хаба.</p>"}
     ${
       controls
         ? `<button id="applyRgb" class="wide" ${!rgb.selected.some(Boolean) ? "disabled" : ""}>${rgb.enabled ? "Остановить синхронизацию" : "Применить к выбранным устройствам"}</button>
@@ -167,22 +195,43 @@ function hardwareLights() {
   </article>`;
 }
 function hardwareFans() {
-  return `<div class="split"><article><div class="row"><h2>Fan Control</h2>
-    <button class="link" data-fan="fanConnect">${fanState.enabled ? "Отключить" : "Подключить"}</button></div>
-    <p>${escapeHtml(fanState.note || (fanState.found ? "Fan Control обнаружен на ПК." : "Откройте Fan Control или выберите FanControl.exe при подключении."))}</p>
-    <p>Проверьте охлаждение в Fan Control и сохраните конфигурации для этого ПК. Привяжите их к кнопкам профилей. Для применения нажмите нужный профиль вверху или в трее.</p>
-    ${Engine.profiles
-      .map(
-        (
-          profile,
-          i,
-        ) => `<div class="row setting"><strong>${profile}</strong><button class="link bind" data-fan="fanBind" data-index="${i}" ${fanState.enabled ? "" : "disabled"}>${escapeHtml(fanState.names[i] || "Выбрать JSON")}</button>
-      ${fanState.names[i] && fanState.enabled ? `<button data-index="${i}" data-fan="fanClear" aria-label="Убрать привязку">${icon("x", 14)}</button>` : ""}</div>`,
-      )
-      .join("")}
-    <p>Кривые симуляции не передаются. Не отключайте помпу СЖО. Fan Control продолжает работу после отключения связи.</p>
-    </article><article><h2>Показания LibreHardwareMonitor</h2><p>Только чтение. Включайте один источник управления для каждого контроллера.</p><div id="fans"></div></article></div>`;
+  const options = fanState.options || [];
+  const steps = fanState.enabled
+    ? `<p>Сохраните проверенные настройки этого компьютера в Fan Control. Выберите их для профилей ниже. Изменения применяются кнопками сверху и в трее.</p>
+       <button class="wide" data-fan="fanOpen">Открыть Fan Control</button>
+       <button class="link" data-fan="fanRefresh">Обновить список</button>
+       ${Engine.profiles
+         .map(
+           (profile, i) => `<div class="row setting"><strong>${profile}</strong>
+       ${
+         options.length
+           ? `<select aria-label="${profile}" data-choice="${i}"><option value="">Не назначено</option>
+       ${options.map((file, j) => `<option value="${j}" ${fanState.names[i] === file ? "selected" : ""}>${escapeHtml(file)}</option>`).join("")}</select>`
+           : `<button class="link bind" data-fan="fanBind" data-index="${i}">${escapeHtml(fanState.names[i] || "Выбрать файл")}</button>`
+       }
+       </div>`,
+         )
+         .join("")}`
+    : `<p>Fan Control управляет оборотами. При первом запуске проверьте соответствие вентиляторов и датчиков, затем сохраните профили для этого ПК.</p>
+       ${!fanState.found ? '<button class="wide" data-components>Установить Fan Control</button>' : ""}
+       <button class="wide" data-fan="fanConnect">${fanState.found ? "Подключить Fan Control" : "Выбрать установленный FanControl.exe"}</button>`;
+  return `<div class="split"><article><div class="row"><h2>Охлаждение · Fan Control</h2>
+    ${fanState.enabled ? '<button class="link" data-fan="fanConnect">Отключить</button>' : ""}</div>
+    ${fanState.note ? `<p>${escapeHtml(fanState.note)}</p>` : ""}${steps}
+    <p>Не отключайте помпу СЖО. Fan Control продолжает работу после отключения связи. Кривые симуляции не передаются.</p>
+    </article><article><h2>Обороты вентиляторов</h2><p>Данные встроенной библиотеки LibreHardwareMonitor. Некоторые датчики требуют драйвер PawnIO и разрешение Windows.</p><div id="fans"></div>
+    ${sensorButton()}</article></div>`;
 }
+function sensorButton() {
+  return packages.pawn
+    ? '<button class="wide" data-sensors>Расширенный доступ к датчикам (UAC)</button>'
+    : '<button class="wide" data-components>Проверить драйвер PawnIO</button>';
+}
+setInterval(() => {
+  if (!live || !retryUntil) return;
+  retryUntil = Date.now() < retryUntil ? retryUntil : 0;
+  send({ type: "rgbScan" });
+}, 2500);
 function rgbFrame() {
   if (!live || rgb.busy || !rgb.devices.length) return;
   const now = performance.now();
@@ -243,14 +292,20 @@ function checkRgb(now) {
 document.addEventListener("click", (e) => {
   const button = e.target.closest("button");
   if (!button || !live) return;
+  if (button.hasAttribute("data-components")) send({ type: "components" });
+  if (button.hasAttribute("data-sensors")) send({ type: "sensorAccess" });
+  if (button.id === "startRgb") {
+    send({ type: "openRgb" });
+  }
   if (button.id === "diagnostics") {
     const report = [
       "Podsvetka · диагностика оборудования",
       "Плата: " + (machine.board || "—"),
       "CPU: " + (machine.cpu || "—"),
       "GPU: " + (machine.gpu || "—"),
-      "LibreHardwareMonitor: " +
-        (fresh() ? "подключён" : wmiIssue || "нет данных"),
+      "PawnIO: " + (packages.pawn ? "обнаружен" : "не обнаружен"),
+      "LibreHardwareMonitor (встроенный): " +
+        (fresh() ? "подключён" : sensorIssue || "нет данных"),
       "Доступные температуры: " +
         (fresh()
           ? probes
@@ -297,6 +352,15 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("change", ({ target }) => {
   const d = target.dataset;
+  if (live && "choice" in d) {
+    const file = fanState.options?.[target.value];
+    send({
+      type: file ? "fanChoose" : "fanClear",
+      index: +d.choice,
+      choice: file,
+    });
+    return;
+  }
   if (!live || rgb.enabled) return;
   if ("controller" in d) {
     rgb.selected[+d.controller] = target.checked;

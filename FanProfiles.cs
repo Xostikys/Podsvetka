@@ -44,12 +44,13 @@ internal sealed class FanProfiles
     {
         type = "fans",
         enabled = executable != null,
-        found = executable != null || Running() != null,
+        found = executable != null || Components.Ready("fan"),
+        options = Available().Select(Path.GetFileName).ToArray(),
         names = files.Select(f => Path.GetFileName(f)).ToArray(),
         note
     };
 
-    internal object Handle(Form owner, string action, int index)
+    internal object Handle(Form owner, string action, int index, string? choice)
     {
         if (index is < 0 or > 3) return Status("Неизвестный профиль.");
         if (action == "fanConnect")
@@ -59,7 +60,7 @@ internal sealed class FanProfiles
                 executable = null;
                 return Status("Связь отключена. Fan Control продолжает работу.");
             }
-            string? path = Running();
+            string? path = Components.Find("FanControl") ?? Running();
             if (path == null)
             {
                 using var dialog = new OpenFileDialog
@@ -81,9 +82,23 @@ internal sealed class FanProfiles
             return Status();
         }
         if (executable == null) return Status("Сначала подключите Fan Control.");
-        if (action is "fanBind" or "fanClear")
+        if (action == "fanOpen")
+        {
+            using var window = Process.Start(new ProcessStartInfo(executable,"-w")
+            {
+                WorkingDirectory = Path.GetDirectoryName(executable)!, UseShellExecute = true
+            });
+            return Status("После настройки и сохранения нажмите «Обновить список».");
+        }
+        if (action == "fanRefresh") return Status();
+        if (action is "fanBind" or "fanClear" or "fanChoose")
         {
             string? file = null;
+            if (action == "fanChoose")
+            {
+                file = Available().FirstOrDefault(f => Path.GetFileName(f) == choice);
+                if (file == null) return Status("Файл изменился. Обновите список.");
+            }
             if (action == "fanBind")
             {
                 using var dialog = new OpenFileDialog
@@ -110,19 +125,36 @@ internal sealed class FanProfiles
             $"Запрос для {Path.GetFileName(config)} отправлен. Проверьте профиль и обороты в Fan Control.");
     }
 
+    private string[] Roots()
+    {
+        return [
+            Path.GetDirectoryName(executable!)!,
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FanControl"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FanControl"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "FanControl")
+        ];
+    }
+
+    private string[] Available()
+    {
+        if (executable == null) return [];
+        var candidates = new List<string>();
+        foreach (var root in Roots())
+        {
+            try { candidates.AddRange(Directory.GetFiles(Path.Combine(root, "Configurations"), "*.json")); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        return candidates.Distinct(StringComparer.OrdinalIgnoreCase).Where(Valid)
+            .OrderBy(Path.GetFileName).ToArray();
+    }
+
     // Fan Control resolves -c by filename. Reject ambiguous matches and unrelated folders.
     private bool Valid(string file)
     {
         if (executable == null || !Path.IsPathFullyQualified(file) || !File.Exists(file) ||
             file.StartsWith(@"\\") || Path.GetFileName(file).StartsWith('-') ||
             !Path.GetExtension(file).Equals(".json", StringComparison.OrdinalIgnoreCase)) return false;
-        string[] roots = [
-            Path.GetDirectoryName(executable)!,
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FanControl"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FanControl"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "FanControl")
-        ];
-        var matches = roots.Select(root => Path.Combine(root, "Configurations", Path.GetFileName(file)))
+        var matches = Roots().Select(root => Path.Combine(root, "Configurations", Path.GetFileName(file)))
             .Distinct(StringComparer.OrdinalIgnoreCase).Where(File.Exists).ToArray();
         return matches.Length == 1 && string.Equals(matches[0], file, StringComparison.OrdinalIgnoreCase);
     }
