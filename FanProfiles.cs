@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace Podsvetka;
@@ -111,8 +112,56 @@ internal sealed class FanProfiles
         note
     };
 
-    internal object Handle(Form owner, string action, int index, string? choice)
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr handle);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr handle, int command);
+
+    private static bool ShowExisting()
     {
+        bool found = false;
+        foreach (var process in Process.GetProcessesByName("FanControl"))
+        {
+            using (process)
+            {
+                try
+                {
+                    if (found || process.MainWindowHandle == IntPtr.Zero) continue;
+                    ShowWindowAsync(process.MainWindowHandle, 9);
+                    SetForegroundWindow(process.MainWindowHandle);
+                    found = true;
+                }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            }
+        }
+        return found;
+    }
+
+    private int revision;
+    private async Task<object?> OpenWindow(string path, string hint)
+    {
+        int request = revision;
+        if (!ShowExisting())
+        {
+            using var started = Process.Start(new ProcessStartInfo(path,"-w")
+            {
+                WorkingDirectory = Path.GetDirectoryName(path)!, UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Normal
+            });
+            for (int i = 0; i < 20; i++)
+            {
+                await Task.Delay(500);
+                if (request != revision || path != executable) return null;
+                if (ShowExisting()) return Status("Окно Fan Control найдено. " + hint);
+            }
+            return Status(Components.Running("FanControl")
+                ? "Процесс Fan Control есть, окно не найдено. Проверьте скрытые значки в трее и запросы Windows."
+                : "Fan Control не запущен. Откройте папку программы, проверьте log.txt и запуск FanControl.exe.");
+        }
+        return Status("Окно Fan Control найдено. " + hint);
+    }
+
+    internal async Task<object?> Handle(Form owner, string action, int index, string? choice, string? curves)
+    {
+        revision++;
         if (index is < 0 or > 3) return Status("Неизвестный профиль.");
         if (action == "fanAutoStop") {
             automation = null;
@@ -156,10 +205,9 @@ internal sealed class FanProfiles
                 .OrderByDescending(File.GetLastWriteTimeUtc).ToArray();
             if (bases.Length == 0)
             {
-                Handle(owner, "fanOpen", 0, null);
-                return Status("Открыт Fan Control. Один раз сопоставьте и откалибруйте только вентиляторы, сохраните исходную конфигурацию и снова нажмите «Создать 4 профиля». Кривые рисовать не нужно.");
+                return await OpenWindow(executable, "Нет исходной конфигурации. Сопоставьте и откалибруйте только вентиляторы, сохраните конфигурацию и повторите создание.");
             }
-            try { return Generate(owner, bases[0], choice); }
+            try { return Generate(owner, bases[0], choice, FanPresetBuilder.ParseDrafts(curves ?? "null")); }
             catch (Exception ex) when (ex is InvalidDataException or JsonException or InvalidOperationException
                 or KeyNotFoundException or FormatException or OverflowException or ArgumentException)
             {
@@ -188,13 +236,11 @@ internal sealed class FanProfiles
             automation = new FanAutomation(limit, gpuOnly);
             return Tick() ?? Status();
         }
-        if (action == "fanOpen")
+        if (action == "fanOpen") return await OpenWindow(executable, "После сохранения нажмите «Обновить список».");
+        if (action == "fanFolder")
         {
-            using var window = Process.Start(new ProcessStartInfo(executable,"-w")
-            {
-                WorkingDirectory = Path.GetDirectoryName(executable)!, UseShellExecute = true
-            });
-            return Status("После настройки и сохранения нажмите «Обновить список».");
+            using var explorer = Process.Start(new ProcessStartInfo(Path.GetDirectoryName(executable)!) { UseShellExecute = true });
+            return Status("Проверьте запуск FanControl.exe и файл log.txt в этой папке.");
         }
         if (action == "fanRefresh") return Status();
         if (action is "fanBind" or "fanClear" or "fanChoose")
@@ -240,7 +286,7 @@ internal sealed class FanProfiles
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
-    private object Generate(Form owner, string template, string? pump)
+    private object Generate(Form owner, string template, string? pump, FanPresetBuilder.Draft[] drafts)
     {
         if (new FileInfo(template).Length > 4_000_000) throw new InvalidDataException("Слишком большой файл конфигурации.");
         string json = File.ReadAllText(template);
@@ -276,7 +322,7 @@ internal sealed class FanProfiles
         if (current.SensorLabel != builder.SensorLabel ||
             !current.Channels.Select(c => c.Index).ToHashSet().IsSupersetOf(selected))
             return Status("Изменились датчики или исходный файл. Повторите создание.");
-        current.Write(Path.GetDirectoryName(template)!, selected, paths =>
+        current.Write(Path.GetDirectoryName(template)!, selected, drafts, paths =>
         {
             if (!paths.All(Valid)) throw new InvalidDataException("Не удалось проверить новые файлы.");
             Bind(paths);

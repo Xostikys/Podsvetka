@@ -64,30 +64,46 @@ internal sealed class FanPresetBuilder
 
     internal string SensorLabel => sources.Length == 2 ? "максимум CPU и GPU" : "CPU";
 
-    internal JsonObject Build(int profile, int[] selected)
+    internal record Draft(int[] curve, int hyst, int down);
+
+    internal static Draft[] ParseDrafts(string json)
+    {
+        var drafts = JsonSerializer.Deserialize<Draft[]>(json);
+        if (drafts is not {Length: 4} || drafts.Any(d => d?.curve is not {Length: 6} ||
+            d.hyst is < 0 or > 8 || d.down is < 0 or > 20 || d.curve[0] < 40 ||
+            d.curve[4] < 85 || d.curve[5] != 100 || !d.curve.SequenceEqual(d.curve.Order())))
+            throw new InvalidDataException("Проверьте точки и задержки кривых.");
+        return drafts;
+    }
+
+    internal JsonObject Build(int profile, int[] selected, Draft[] drafts)
     {
         if (selected.Length == 0 || !selected.Distinct().Order().SequenceEqual(selected.Order()))
             throw new InvalidDataException();
         var root = source.DeepClone().AsObject();
         var cfg = root["FanControl"]!;
         var curves = cfg["FanCurves"]!.AsArray();
-        int[] minimum = [40, 50, 70, 40], start = [52, 48, 42, 55], down = [10, 6, 3, 15];
+        int[] minimum = [40, 50, 70, 40];
+        int[] temperatures = profile == 2 ? [25,35,45,55,63,70] : [25,40,55,65,73,78];
+        var draft = drafts[profile];
         foreach (int i in selected)
         {
             var channel = Channels.Single(x => x.Index == i);
             var control = cfg["Controls"]![i]!;
             var name = $"Podsvetka-{Names[profile]}-{i}";
             int floor = Math.Min(100, Math.Max(minimum[profile], channel.Floor + (profile == 2 ? 10 : 0)));
+            var targets = draft.curve.Select((v,k) => Math.Max(floor, profile == 2
+                ? Math.Max(v,drafts[1].curve[k]) : v)).ToArray();
             foreach (var sensor in sources)
                 curves.Add(new JsonObject {
                     ["Name"] = name + (sensor == sources[0] ? "-CPU" : "-GPU"),
                     ["CommandMode"] = 0, ["IsHidden"] = false,
-                    ["MinimumFanSpeed"] = floor, ["MaximumFanSpeed"] = 100,
-                    ["MinimumTemperature"] = start[profile], ["MaximumTemperature"] = profile == 2 ? 70 : 78,
+                    ["Points"] = JsonSerializer.SerializeToNode(temperatures.Select((t,k) => $"{t},{targets[k]}")),
+                    ["MinimumTemperature"] = 20, ["MaximumTemperature"] = 100, ["MaximumCommand"] = 100,
                     ["SelectedTempSource"] = new JsonObject { ["Identifier"] = sensor },
                     ["HysteresisConfig"] = new JsonObject {
-                        ["ResponseTimeUp"] = 0, ["ResponseTimeDown"] = down[profile],
-                        ["HysteresisValueUp"] = 0, ["HysteresisValueDown"] = 4,
+                        ["ResponseTimeUp"] = 0, ["ResponseTimeDown"] = draft.down,
+                        ["HysteresisValueUp"] = 0, ["HysteresisValueDown"] = draft.hyst,
                         ["IgnoreHysteresisAtLimits"] = true
                     }
                 });
@@ -105,7 +121,7 @@ internal sealed class FanPresetBuilder
         return root;
     }
 
-    internal string[] Write(string folder, int[] selected, Action<string[]> bind)
+    internal string[] Write(string folder, int[] selected, Draft[] drafts, Action<string[]> bind)
     {
         var prefix = "Podsvetka-" + Guid.NewGuid().ToString("N")[..10] + "-";
         var created = new List<string>();
@@ -116,7 +132,7 @@ internal sealed class FanPresetBuilder
                 string path = Path.Combine(folder, prefix + Names[i] + ".json");
                 using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
                 created.Add(path);
-                JsonSerializer.Serialize(file, Build(i,selected));
+                JsonSerializer.Serialize(file, Build(i,selected,drafts));
             }
             bind(created.ToArray());
             return created.ToArray();

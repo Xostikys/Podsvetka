@@ -110,6 +110,16 @@ with sync_playwright() as pw:
     p.click('[data-profile="1"]')
     p.evaluate("receive({type:'rgbError',reason:'Connection lost'})")
     expect(p.locator("#rgbStatus")).to_contain_text("Connection lost")
+    p.click('nav [data-page="1"]')
+    p.select_option("#draftProfile","0")
+    p.locator('[data-point="2"]').press("ArrowUp")
+    expect(p.locator('[data-point="2"]')).to_have_attribute("aria-valuenow","48")
+    p.fill('[data-field="down"]',"13")
+    p.select_option("#draftProfile","2")
+    expect(p.locator('[data-point="2"]')).to_have_attribute("aria-valuenow","80")
+    p.select_option("#draftProfile","0")
+    expect(p.locator('[data-point="2"]')).to_have_attribute("aria-valuenow","48")
+    assert not p.evaluate('events.some(m=>m.type==="fanApply")')
     p.evaluate("receive({type:'fans',enabled:true,names:['Silent.json',null,null,null],options:['Silent.json','Games.json']})")
     p.click('nav [data-page="1"]')
     expect(p.locator("#autoSwitch")).to_be_disabled()
@@ -119,6 +129,8 @@ with sync_playwright() as pw:
     p.select_option("#pumpSource","/fan/1")
     expect(p.locator("#pumpSpeed")).to_have_text("2190 RPM")
     p.click("#generateFans")
+    assert p.evaluate('events.filter(m=>m.type==="fanGenerate").at(-1).curves[0].curve[2]')==48
+    assert p.evaluate('events.filter(m=>m.type==="fanGenerate").at(-1).curves[0].down')==13
     assert p.evaluate('events.filter(m=>m.type==="fanGenerate").at(-1).choice')=="/fan/1"
     p.click("nav [data-page='0']")
     expect(p.locator("#temp0")).to_have_text("—")

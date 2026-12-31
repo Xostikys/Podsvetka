@@ -12,7 +12,7 @@ internal sealed class ComponentWizard : Form
 
     internal ComponentWizard()
     {
-        Text = "Podsvetka 0.3.5 · Компоненты";
+        Text = "Podsvetka 0.3.6 · Компоненты";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Segoe UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;

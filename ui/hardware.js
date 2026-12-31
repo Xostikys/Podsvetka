@@ -343,7 +343,7 @@ function autoPanel() {
         ? ""
         : fanState.enabled
           ? `<button class="wide" id="generateFans">Создать 4 профиля автоматически</button>
-    <p>Тихий, Баланс, Игры и Ночной. Используем последнюю исходную конфигурацию Fan Control и калибровку вентиляторов платы. Отметьте только проверенные вентиляторы. Для помпы сохраните отдельную привязку RPM ниже.</p>`
+    <p>Кривые из редактора заменят привязки всех четырёх профилей. Используем последнюю исходную конфигурацию Fan Control и калибровку вентиляторов платы. Отметьте только проверенные вентиляторы. Для помпы сохраните отдельную привязку RPM ниже.</p>`
           : '<button class="wide" data-fan="fanConnect">Подключить Fan Control для создания профилей</button>'
     }
     ${fanState.note ? `<p role="status">${escapeHtml(fanState.note)}</p>` : ""}
@@ -495,7 +495,12 @@ document.addEventListener("click", (e) => {
     render();
   }
   if (button.id === "generateFans")
-    send({ type: "fanGenerate", index: 0, choice: prefs.pump || null });
+    send({
+      type: "fanGenerate",
+      index: 0,
+      choice: prefs.pump || null,
+      curves: prefs.drafts,
+    });
   if (button.id === "autoSwitch")
     send({
       type: fanState.auto ? "fanAutoStop" : "fanAuto",

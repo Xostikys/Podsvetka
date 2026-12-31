@@ -34,6 +34,21 @@ try {
 // Older installations shared the pump colour with the CPU block.
 prefs.fadeMs ??= 600;
 prefs.colors[6] ??= prefs.colors[1];
+// Hardware drafts are independent of simulated channels and active profiles.
+function defaultDraft(profile) {
+  return {
+    curve: [
+      [40, 40, 47, 63, 88, 100],
+      [50, 50, 59, 75, 92, 100],
+      [70, 72, 80, 90, 100, 100],
+      [40, 40, 45, 60, 88, 100],
+    ][profile],
+    hyst: [4, 3, 2, 5][profile],
+    down: [10, 6, 3, 15][profile],
+  };
+}
+prefs.drafts ??= Engine.profiles.map((_, i) => defaultDraft(i));
+let editing = prefs.profile;
 function save() {
   try {
     localStorage.setItem("podsvetka-v1", JSON.stringify(prefs));
@@ -56,7 +71,8 @@ let readings = null,
   recording = false;
 let last = performance.now(),
   logError = false;
-const current = () => prefs.configs[prefs.profile][channel];
+const current = () =>
+  live ? prefs.drafts[editing] : prefs.configs[prefs.profile][channel];
 const values = () => history.at(-1);
 const number = (n) => (Number.isFinite(n) ? Math.round(n) : "—");
 function seed() {
@@ -272,7 +288,7 @@ function plot() {
     </g></svg>`;
 }
 function cooling() {
-  if (live) return hardwareFans();
+  if (live) return draftPanel() + hardwareFans();
   const c = current(),
     ch = Engine.channels[channel];
   return `<div class="segments channels">${Engine.channels.map((v, i) => `<button data-channel="${i}" class="${i === channel ? "selected" : ""}">${v.id}</button>`).join("")}</div>
@@ -294,13 +310,61 @@ function cooling() {
       <p>Настройки сохраняются отдельно для каждого профиля и канала.</p>
     </article></div>`;
 }
+function draftPanel() {
+  return `<div class="dashboard"><article>
+    <div class="row"><h2>Кривая вентиляторов</h2><select id="draftProfile" aria-label="Редактируемый профиль">${Engine.profiles.map((name, i) => `<option value="${i}" ${editing === i ? "selected" : ""}>${name}</option>`).join("")}</select></div>
+    <svg id="curve" viewBox="0 0 550 320"></svg>
+    <div class="legend"><span>${dot("#55dfbe")}Скорость, %</span><span>${dot("#325c55")}Гистерезис</span></div>
+    <p>Перетаскивайте точки вверх или вниз. Для точной настройки используйте ↑ и ↓. Калибровка может поднять минимум. При создании «Игры» точки будут не ниже соответствующих точек «Баланс».</p>
+    </article><article><h2>Настройки кривой</h2>
+    <p id="draftReading"></p>
+    ${range("hyst", "Гистерезис", 0, 8, " °C")}
+    ${range("down", "Задержка снижения", 0, 20, " с")}
+    <button class="wide" id="resetDraft">Сбросить кривую</button>
+    <p>Черновик сохраняется на этом ПК. Редактирование не меняет обороты. Для применения создайте профили ниже и проверьте их в Fan Control.</p>
+    <button class="wide" data-fan="${fanState.enabled ? "fanOpen" : "fanConnect"}" ${fanState.auto ? "disabled" : ""}>${fanState.enabled ? "Открыть Fan Control" : "Подключить Fan Control"}</button>
+    ${fanState.enabled && !fanState.auto ? '<button class="link" data-fan="fanFolder">Папка Fan Control и журнал</button>' : ""}
+    ${fanState.note ? `<p role="status">${escapeHtml(fanState.note)}</p>` : ""}
+    </article></div>`;
+}
+const curveTemps = () =>
+  live
+    ? editing === 2
+      ? [25, 35, 45, 55, 63, 70]
+      : [25, 40, 55, 65, 73, 78]
+    : Engine.temps;
+function draftReading() {
+  if (!$("#draftReading")) return;
+  const ts = curveTemps(),
+    a = current().curve;
+  const temps = fresh()
+    ? readings.temps.slice(0, 2).filter(Number.isFinite)
+    : [];
+  if (!temps.length) {
+    $("#draftReading").textContent =
+      "Нет свежих температур. Кривую можно редактировать.";
+    return;
+  }
+  const t = Math.max(...temps),
+    i = ts.findIndex((v) => v >= t);
+  const target =
+    i < 0
+      ? 100
+      : i === 0
+        ? a[0]
+        : a[i - 1] +
+          ((a[i] - a[i - 1]) * (t - ts[i - 1])) / (ts[i] - ts[i - 1]);
+  $("#draftReading").textContent =
+    "Расчёт по кривой · " + number(t) + " °C → " + number(target) + "%";
+}
 function curve() {
+  const temperatures = curveTemps();
   const c = current(),
-    x = (t) => 46 + (t - 25) * 8,
+    x = (t) => 46 + ((t - 25) * 480) / (temperatures.at(-1) - 25),
     y = (v) => 280 - v * 2.5;
   const point = (t, i) => x(t) + "," + y(c.curve[i]);
-  const points = Engine.temps.map(point);
-  const band = Engine.temps
+  const points = temperatures.map(point);
+  const band = temperatures
     .map((t, i) => point(Math.max(25, t - c.hyst), i))
     .reverse();
   $("#curve").innerHTML =
@@ -310,14 +374,14 @@ function curve() {
           `<path d="M46 ${y(v)}h480" stroke="#333842"/><text x="35" y="${y(v) + 4}" text-anchor="end">${v}%</text>`,
       )
       .join("") +
-    Engine.temps
+    temperatures
       .map((t) => `<text x="${x(t)}" y="306" text-anchor="middle">${t}°</text>`)
       .join("") +
     (c.manual
       ? `<path d="M46 ${y(c.fixed)}h480" stroke="#56debf" stroke-width="3"/>`
       : `<polygon points="${points.concat(band).join(" ")}" fill="#32645c"/>
     <polyline points="${points.join(" ")}" fill="none" stroke="#56debf" stroke-width="3"/>` +
-        Engine.temps
+        temperatures
           .map(
             (
               t,
@@ -329,8 +393,11 @@ function curve() {
 }
 function movePoint(i, v) {
   const a = current().curve;
-  a[i] = Math.max(a[i - 1] ?? 20, Math.min(a[i + 1], Math.round(v)));
+  const min = live ? [40, 50, 70, 40][editing] : 20;
+  const guard = live && i === 4 ? 85 : min;
+  a[i] = Math.max(guard, a[i - 1] ?? min, Math.min(a[i + 1], Math.round(v)));
   curve();
+  draftReading();
   save();
 }
 let drag = null;
@@ -465,6 +532,7 @@ function refresh() {
         : `<div class="row sensorHelp"><span>${state === "admin" ? "Расширенный доступ включён. Часть датчиков недоступна." : "Для датчиков процессора, платы и дисков может понадобиться доступ Windows."}</span>${state === "admin" ? '<button class="link" data-page="1">Все показания</button>' : sensorButton()}</div>`;
     }
   }
+  draftReading();
   refreshPump();
   if ($("#autoReading"))
     $("#autoReading").textContent = fresh()
@@ -611,6 +679,7 @@ function selectZone(i) {
 function setProfile(i) {
   manualLight = false;
   if (live) {
+    editing = i;
     if (fanState.auto) fanState.note = "Авто управляет охлаждением";
     else if (fanState.enabled) send({ type: "fanApply", index: i });
     else fanState.note = "Вентиляторы не изменены · Подключите Fan Control";
@@ -641,6 +710,12 @@ function toggleKey(k) {
 document.addEventListener("click", (e) => {
   const b = e.target.closest("button,[data-zone]");
   if (!b) return;
+  if (b.id === "resetDraft") {
+    prefs.drafts[editing] = defaultDraft(editing);
+    save();
+    render();
+    return;
+  }
   if (b.id === "restoreLight") return toggleKey("light");
   const d = b.dataset;
   if ("zone" in d) return selectZone(+d.zone);
@@ -682,6 +757,11 @@ document.addEventListener("click", (e) => {
   render();
 });
 document.addEventListener("input", ({ target: b }) => {
+  if (b.id === "draftProfile") {
+    editing = +b.value;
+    render();
+    return;
+  }
   const key = b.dataset.field;
   if (key) {
     (key === "brightness" ? prefs : current())[key] = +b.value;

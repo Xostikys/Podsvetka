@@ -46,7 +46,7 @@ internal sealed partial class Dashboard : Form
 
     public Dashboard()
     {
-        Text = "Podsvetka 0.3.5";
+        Text = "Podsvetka 0.3.6";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(980, 680);
@@ -138,13 +138,14 @@ internal sealed partial class Dashboard : Form
             case "rgbScan": case "rgbApply": case "rgbCheck":
                 RgbCommand(msg.GetProperty("type").GetString()!, msg);
                 break;
-            case "fanGenerate": case "fanAuto": case "fanAutoStop": case "fanChoose": case "fanOpen": case "fanRefresh":
+            case "fanFolder": case "fanGenerate": case "fanAuto": case "fanAutoStop": case "fanChoose": case "fanOpen": case "fanRefresh":
             case "fanConnect": case "fanBind": case "fanClear": case "fanApply":
                 var action = msg.GetProperty("type").GetString()!;
                 int profile = msg.GetProperty("index").GetInt32();
                 // Modal dialogs must run after WebView2 has returned from its callback.
                 string? choice = msg.TryGetProperty("choice", out var selected) ? selected.GetString() : null;
-                BeginInvoke(() => FanCommand(action, profile, choice));
+                string? curves = msg.TryGetProperty("curves", out var graph) ? graph.GetRawText() : null;
+                BeginInvoke(() => FanCommand(action, profile, choice, curves));
                 break;
             case "record":
             case "stop":

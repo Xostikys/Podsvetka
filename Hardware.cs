@@ -91,12 +91,18 @@ internal sealed partial class Dashboard
             or System.Runtime.InteropServices.COMException or TimeoutException) { return ""; }
     }
 
-    private void FanCommand(string action, int index, string? choice)
+    private async void FanCommand(string action, int index, string? choice, string? curves)
     {
         if (!monitoring) return;
-        try { Send(fanProfiles.Handle(this, action, index, choice)); }
+        try
+        {
+            var request = fanProfiles.Handle(this, action, index, choice, curves);
+            if (!request.IsCompleted) Send(fanProfiles.Status("Проверяю окно Fan Control…"));
+            var result = await request;
+            if (monitoring && result != null) Send(result);
+        }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException
-                or IOException or UnauthorizedAccessException or ArgumentException)
+                or IOException or UnauthorizedAccessException or ArgumentException or JsonException)
         {
             Send(fanProfiles.Status("Ошибка Fan Control. " + e.Message));
         }
