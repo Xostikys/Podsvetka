@@ -1,0 +1,2 @@
+a10f2275990c67e667eadd0ff9024265f8be069fe0ceaf739fdd54ec45b409f9  Podsvetka-0.2-win-x64.zip
+4b2dec68fbe3c5323b3518540acc32e030510e0e2d1b550aa3a883396b5032db  Podsvetka-compact.zip
