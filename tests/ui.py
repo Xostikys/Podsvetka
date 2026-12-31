@@ -129,9 +129,43 @@ with sync_playwright() as pw:
     p.select_option("#pumpSource","/fan/1")
     expect(p.locator("#pumpSpeed")).to_have_text("2190 RPM")
     p.click("#generateFans")
-    assert p.evaluate('events.filter(m=>m.type==="fanGenerate").at(-1).curves[0].curve[2]')==48
-    assert p.evaluate('events.filter(m=>m.type==="fanGenerate").at(-1).curves[0].down')==13
+    assert p.evaluate('events.filter(m=>m.type==="fanGenerate").at(-1).curves.common[0].curve[2]')==48
+    assert p.evaluate('events.filter(m=>m.type==="fanGenerate").at(-1).curves.common[0].down')==13
     assert p.evaluate('events.filter(m=>m.type==="fanGenerate").at(-1).choice')=="/fan/1"
+    p.evaluate("""window.liveFans=()=>receive({type:'sensors',temps:[60,58,null,null],fans:[
+      {name:'CPU Fan',rpm:1350,id:'/lpc/board/fan/0'},
+      {name:'System Fan #3',rpm:650,id:'/lpc/board/fan/3'},
+      {name:'Pump',rpm:2220,id:'/lpc/board/fan/1'},
+      {name:'GPU',rpm:1000,id:'/gpu/fan/0'}]});liveFans()""")
+    expect(p.locator("#draftFan option")).to_have_count(3)
+    p.select_option("#draftFan","/lpc/board/fan/0")
+    def drag_control(selector,dx,dy):
+        loc=p.locator(selector)
+        loc.scroll_into_view_if_needed()
+        box=loc.bounding_box()
+        x=box["x"]+box["width"]/2
+        y=box["y"]+box["height"]/2
+        p.mouse.move(x,y)
+        p.mouse.down()
+        p.mouse.move(x+dx,y+dy,steps=6)
+        p.mouse.up()
+    drag_control('[data-point="0"]',0,-44)
+    assert int(p.input_value('[data-speed="0"]'))>40
+    assert p.input_value('[data-speed="0"]')==p.input_value('[data-speed="1"]')
+    drag_control('[data-speed="2"]',10,0)
+    assert int(p.input_value('[data-speed="2"]'))>60
+    drag_control('[data-field="hyst"]',50,0)
+    assert int(p.input_value('[data-field="hyst"]'))>4
+    p.evaluate("liveFans()")
+    p.select_option("#draftFan","/lpc/board/fan/3")
+    expect(p.locator('[data-speed="0"]')).to_have_value("40")
+    p.click("#tuneDraft")
+    expect(p.locator("#tuneNote")).to_contain_text("рассчитана")
+    p.click("#generateFans")
+    values=p.evaluate('events.filter(m=>m.type==="fanGenerate").at(-1).curves')
+    assert values['selected']=='/lpc/board/fan/3'
+    assert values['individual']['/lpc/board/fan/0'][0]['curve']!=values['individual']['/lpc/board/fan/3'][0]['curve']
+    p.evaluate("""receive({type:'sensors',temps:[0,59,null,null],board:31,drive:39,fans:[]})""")
     p.click("nav [data-page='0']")
     expect(p.locator("#temp0")).to_have_text("—")
     expect(p.locator("#temp2")).to_have_text("31")

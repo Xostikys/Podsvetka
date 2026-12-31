@@ -12,7 +12,7 @@ internal sealed class ComponentWizard : Form
 
     internal ComponentWizard()
     {
-        Text = "Podsvetka 0.3.6 · Компоненты";
+        Text = "Podsvetka 0.3.7 · Компоненты";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Segoe UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -41,8 +41,9 @@ internal sealed class ComponentWizard : Form
         foreach (var package in Dependency.Catalog)
         {
             bool exists = Components.Ready(package.Id);
-            var choice = new CheckBox { Text = package.Title, AutoSize = true,
-                Checked = !exists, Enabled = !exists, Margin = new Padding(4,7,0,7) };
+            bool repair = exists && package.Id == "fan" && !Components.Running("FanControl");
+            var choice = new CheckBox { Text = repair ? "Переустановить Fan Control 291" : package.Title, AutoSize = true,
+                Checked = !exists, Enabled = !exists || repair, Margin = new Padding(4,7,0,7) };
             var state = new Label { Text = exists ? "Обнаружено" : "Не установлено", AutoSize = true,
                 MaximumSize = new Size(225,0), ForeColor = Color.FromArgb(82,223,190), Margin = new Padding(4,7,0,7) };
             table.Controls.Add(choice,0,table.RowCount);
@@ -86,11 +87,18 @@ internal sealed class ComponentWizard : Form
             if (!row.Choice.Checked) continue;
             try
             {
-                if (Components.Ready(package.Id)) { row.State.Text = "Обнаружено"; continue; }
+                bool repair = package.Id == "fan" && Components.Ready("fan");
+                if (repair && Components.Running("FanControl"))
+                {
+                    error = true;
+                    row.State.Text = "Fan Control запущен. Установка пропущена.";
+                    continue;
+                }
+                if (!repair && Components.Ready(package.Id)) { row.State.Text = "Обнаружено"; continue; }
                 row.State.Text = "Подключение…";
                 int code = await Components.Install(package, text => row.State.Text = text, stop.Token);
                 if (code == 3010) { restart = true; row.State.Text = "Нужна перезагрузка"; }
-                else if (Components.Ready(package.Id)) row.State.Text = "Готово";
+                else if ((!repair || code == 0) && Components.Ready(package.Id)) row.State.Text = "Готово";
                 else { error = true; row.State.Text = code==0 ? "Не обнаружено" : $"Код установки {code}"; }
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)

@@ -76,9 +76,10 @@ var seed = JsonSerializer.Serialize(new {
 });
 var presets = new FanPresetBuilder(seed,live,pump);
 Check(presets.Channels.Single().Floor==50);
-var drafts = FanPresetBuilder.ParseDrafts(JsonSerializer.Serialize(Enumerable.Repeat(
-    new {curve=new[]{40,42,58,66,85,100},hyst=5,down=11},4)));
-try { FanPresetBuilder.ParseDrafts("[]"); throw new Exception(); } catch(InvalidDataException) {}
+var common = Enumerable.Repeat(
+    new {curve=new[]{40,42,58,66,85,100},hyst=5,down=11},4).ToArray();
+var drafts = FanPresetBuilder.ParseDrafts(JsonSerializer.Serialize(new {common,individual=new {},selected=""}));
+try { FanPresetBuilder.ParseDrafts("{}"); throw new Exception(); } catch(InvalidDataException) {}
 var folder=Directory.CreateTempSubdirectory();
 try
 {
@@ -111,3 +112,15 @@ if (args.Length==2)
     sample.Build(1,[0],drafts);
 }
 Console.WriteLine("Passed four presets, calibrated floors, excluded tachometers, references and rollback.");
+
+
+var both = new FanPresetBuilder(seed,live,null);
+var separate = FanPresetBuilder.ParseDrafts(JsonSerializer.Serialize(new {common, selected=pump,
+    individual = new Dictionary<string,object> { [pump] = Enumerable.Repeat(
+        new {curve=new[]{50,55,72,78,95,100},hyst=6,down=15},4) }
+}));
+var pairs = both.Build(0,[0,1],separate)["FanControl"]!["FanCurves"]!;
+Check(pairs[1]!["Points"]![2]!.ToString()=="55,58");
+Check(pairs[4]!["Points"]![2]!.ToString()=="55,72");
+Check(pairs[4]!["HysteresisConfig"]!["ResponseTimeDown"]!.GetValue<int>()==15);
+Console.WriteLine("Passed independent curves and hysteresis per tachometer.");

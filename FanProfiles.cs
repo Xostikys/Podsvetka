@@ -152,9 +152,10 @@ internal sealed class FanProfiles
                 if (request != revision || path != executable) return null;
                 if (ShowExisting()) return Status("Окно Fan Control найдено. " + hint);
             }
+            string code = started is { HasExited: true } ? $" Код выхода 0x{started.ExitCode:X8}." : "";
             return Status(Components.Running("FanControl")
                 ? "Процесс Fan Control есть, окно не найдено. Проверьте скрытые значки в трее и запросы Windows."
-                : "Fan Control не запущен. Откройте папку программы, проверьте log.txt и запуск FanControl.exe.");
+                : "Fan Control не запущен." + code + " В «Компонентах» доступна переустановка Fan Control. Проверьте log.txt в папке программы.");
         }
         return Status("Окно Fan Control найдено. " + hint);
     }
@@ -286,7 +287,7 @@ internal sealed class FanProfiles
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
-    private object Generate(Form owner, string template, string? pump, FanPresetBuilder.Draft[] drafts)
+    private object Generate(Form owner, string template, string? pump, FanPresetBuilder.DraftSet drafts)
     {
         if (new FileInfo(template).Length > 4_000_000) throw new InvalidDataException("Слишком большой файл конфигурации.");
         string json = File.ReadAllText(template);
@@ -294,6 +295,8 @@ internal sealed class FanProfiles
         if (builder.Channels.Count == 0)
             return Status("Нет подходящих каналов в " + Path.GetFileName(template) +
                 ". Проверьте пары датчик–регулятор, калибровку и RPM в Fan Control. Помпы и ручное управление исключены.");
+        if (drafts.selected.Length > 0 && !builder.Channels.Any(c => c.Fan == drafts.selected))
+            return Status("Выбранный вентилятор не найден среди откалиброванных каналов. Проверьте привязку RPM в Fan Control.");
         using var dialog = new Form {
             Text = "Создание профилей охлаждения", ClientSize = new Size(630, 405),
             StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
@@ -301,9 +304,12 @@ internal sealed class FanProfiles
         };
         var list = new CheckedListBox { Left = 18, Top = 105, Width = 590, Height = 145, CheckOnClick = true };
         foreach (var channel in builder.Channels)
-            list.Items.Add($"{channel.Label} · {channel.Id} · от {channel.Floor}%");
+        {
+            string type = drafts.individual.ContainsKey(channel.Fan) ? "своя" : "общая";
+            list.Items.Add($"{channel.Label} · {type} · от {channel.Floor}%", channel.Fan == drafts.selected);
+        }
         var ok = new Button { Left = 310, Top = 350, Width = 180, Height = 36,
-            Text = "Создать 4 профиля", DialogResult = DialogResult.OK, Enabled = false };
+            Text = "Создать 4 профиля", DialogResult = DialogResult.OK, Enabled = list.CheckedItems.Count > 0 };
         var cancel = new Button { Left = 504, Top = 350, Width = 100, Height = 36, Text = "Отмена", DialogResult = DialogResult.Cancel };
         list.ItemCheck += (_, e) => ok.Enabled = list.CheckedItems.Count + (e.NewValue == CheckState.Checked ? 1 : -1) > 0;
         dialog.CancelButton = cancel;

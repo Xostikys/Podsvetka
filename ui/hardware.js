@@ -343,7 +343,7 @@ function autoPanel() {
         ? ""
         : fanState.enabled
           ? `<button class="wide" id="generateFans">Создать 4 профиля автоматически</button>
-    <p>Кривые из редактора заменят привязки всех четырёх профилей. Используем последнюю исходную конфигурацию Fan Control и калибровку вентиляторов платы. Отметьте только проверенные вентиляторы. Для помпы сохраните отдельную привязку RPM ниже.</p>`
+    <p>Кривые из редактора заменят привязки всех четырёх профилей. Используем последнюю исходную конфигурацию Fan Control и калибровку вентиляторов платы. Отметьте все нужные вентиляторы. Индивидуальные кривые имеют приоритет над общей. Для помпы сохраните отдельную привязку RPM ниже.</p>`
           : '<button class="wide" data-fan="fanConnect">Подключить Fan Control для создания профилей</button>'
     }
     ${fanState.note ? `<p role="status">${escapeHtml(fanState.note)}</p>` : ""}
@@ -499,7 +499,11 @@ document.addEventListener("click", (e) => {
       type: "fanGenerate",
       index: 0,
       choice: prefs.pump || null,
-      curves: prefs.drafts,
+      curves: {
+        common: prefs.drafts,
+        individual: prefs.byFan,
+        selected: draftFan,
+      },
     });
   if (button.id === "autoSwitch")
     send({
@@ -616,6 +620,11 @@ document.addEventListener("change", ({ target }) => {
   const d = target.dataset;
   if (live && target.id === "pumpSource") {
     prefs.pump = target.value;
+    if (draftFan && draftFan === prefs.pump) {
+      draftFan = "";
+      tuneNote = "";
+      render();
+    }
     save();
     refreshPump();
     return;

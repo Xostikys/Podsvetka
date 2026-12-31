@@ -48,7 +48,81 @@ function defaultDraft(profile) {
   };
 }
 prefs.drafts ??= Engine.profiles.map((_, i) => defaultDraft(i));
-let editing = prefs.profile;
+prefs.byFan ??= {};
+let editing = prefs.profile,
+  draftFan = "",
+  tuneNote = "";
+function draftsForFan(write = false) {
+  if (!draftFan) return prefs.drafts;
+  if (write && !prefs.byFan[draftFan])
+    prefs.byFan[draftFan] = structuredClone(prefs.drafts);
+  return prefs.byFan[draftFan] ?? prefs.drafts;
+}
+function fanList() {
+  const fans = fresh() ? readings.fans : [];
+  return fans.filter(
+    (f) =>
+      f.id.startsWith("/lpc/") &&
+      f.id !== prefs.pump &&
+      !/pump|aio|помп|сжо|насос/i.test(f.name) &&
+      fans.filter((x) => x.id === f.id).length === 1,
+  );
+}
+function refreshDraftFan() {
+  const select = $("#draftFan");
+  if (!select) return;
+  const list = fanList();
+  const key = JSON.stringify(list.map((f) => [f.id, f.name]));
+  if (select.dataset.list !== key) {
+    select.dataset.list = key;
+    select.replaceChildren(
+      new Option("Общая кривая платы", ""),
+      ...list.map((f) => new Option(f.name + " · " + f.id, f.id)),
+    );
+    if (draftFan && !list.some((f) => f.id === draftFan))
+      select.add(new Option("Нет данных · " + draftFan, draftFan));
+    select.value = draftFan;
+  }
+  const fan = list.find((f) => f.id === draftFan);
+  $("#fanRPM").textContent = fan
+    ? number(fan.rpm) + " RPM"
+    : draftFan
+      ? "Нет данных"
+      : list.length + " кан.";
+}
+function tuneDraft() {
+  // Estimate short-term variation, without changing fan output or calibrating a motor.
+  const samples = history
+    .slice(-30)
+    .filter((row) => Number.isFinite(row[0]))
+    .map((row) => Math.max(row[0], row[1] ?? 0))
+    .sort((a, b) => a - b);
+  if (!fresh() || !Number.isFinite(readings.temps[0]) || !samples.length) {
+    tuneNote = "Для автонастройки дождитесь температуры CPU.";
+    render();
+    return;
+  }
+  const q = (f) => samples[Math.floor((samples.length - 1) * f)];
+  const spread = q(0.9) - q(0.1),
+    profile = defaultDraft(editing);
+  const increase = Math.min(12, Math.max(0, Math.round((q(0.9) - 55) * 0.6)));
+  profile.curve = profile.curve.map((v, i) =>
+    Math.min(100, v + (i >= 2 && i <= 4 ? increase : 0)),
+  );
+  profile.hyst = Math.min(8, profile.hyst + Math.floor(spread / 4));
+  profile.down = Math.min(20, profile.down + Math.floor(spread / 2));
+  draftsForFan(true)[editing] = profile;
+  tuneNote =
+    "Кривая рассчитана по " +
+    samples.length +
+    " отсч. CPU/GPU · диапазон " +
+    number(q(0)) +
+    "–" +
+    number(q(1)) +
+    " °C. Обороты не менялись.";
+  save();
+  render();
+}
 function save() {
   try {
     localStorage.setItem("podsvetka-v1", JSON.stringify(prefs));
@@ -72,7 +146,7 @@ let readings = null,
 let last = performance.now(),
   logError = false;
 const current = () =>
-  live ? prefs.drafts[editing] : prefs.configs[prefs.profile][channel];
+  live ? draftsForFan()[editing] : prefs.configs[prefs.profile][channel];
 const values = () => history.at(-1);
 const number = (n) => (Number.isFinite(n) ? Math.round(n) : "—");
 function seed() {
@@ -313,11 +387,21 @@ function cooling() {
 function draftPanel() {
   return `<div class="dashboard"><article>
     <div class="row"><h2>Кривая вентиляторов</h2><select id="draftProfile" aria-label="Редактируемый профиль">${Engine.profiles.map((name, i) => `<option value="${i}" ${editing === i ? "selected" : ""}>${name}</option>`).join("")}</select></div>
+    <div class="row setting draftFan"><label for="draftFan">Вентилятор</label><select id="draftFan"></select><output id="fanRPM"></output></div>
     <svg id="curve" viewBox="0 0 550 320"></svg>
+    <div class="pointControls">${curveTemps()
+      .slice(0, 5)
+      .map(
+        (t, i) =>
+          `<label>${t} °C <output></output><input type="range" aria-label="Скорость при ${t} °C" data-speed="${i}" min="${speedMin(i)}" max="100"></label>`,
+      )
+      .join("")}</div>
     <div class="legend"><span>${dot("#55dfbe")}Скорость, %</span><span>${dot("#325c55")}Гистерезис</span></div>
-    <p>Перетаскивайте точки вверх или вниз. Для точной настройки используйте ↑ и ↓. Калибровка может поднять минимум. При создании «Игры» точки будут не ниже соответствующих точек «Баланс».</p>
+    <p>Минимум ${speedMin(0)}%, предпоследняя точка от 85%, последняя закреплена на 100%. Соседние точки подстраиваются. Каналы GPU и помпы исключены. Для отдельных кривых выберите вентилятор платы.</p>
     </article><article><h2>Настройки кривой</h2>
     <p id="draftReading"></p>
+    <button class="wide tune" id="tuneDraft">Автонастройка кривой</button>
+    <p id="tuneNote" role="status">${tuneNote || "По температурам за последние 30 с для выбранного вентилятора и профиля."}</p>
     ${range("hyst", "Гистерезис", 0, 8, " °C")}
     ${range("down", "Задержка снижения", 0, 20, " с")}
     <button class="wide" id="resetDraft">Сбросить кривую</button>
@@ -357,7 +441,18 @@ function draftReading() {
   $("#draftReading").textContent =
     "Расчёт по кривой · " + number(t) + " °C → " + number(target) + "%";
 }
+function speedMin(i) {
+  return i === 4 ? 85 : [40, 50, 70, 40][editing];
+}
 function curve() {
+  all("[data-speed]").forEach((b) => {
+    b.value = current().curve[+b.dataset.speed];
+    b.style.setProperty(
+      "--pct",
+      (100 * (b.value - b.min)) / (100 - b.min) + "%",
+    );
+    b.parentNode.querySelector("output").textContent = b.value + "%";
+  });
   const temperatures = curveTemps();
   const c = current(),
     x = (t) => 46 + ((t - 25) * 480) / (temperatures.at(-1) - 25),
@@ -392,10 +487,15 @@ function curve() {
           .join(""));
 }
 function movePoint(i, v) {
-  const a = current().curve;
-  const min = live ? [40, 50, 70, 40][editing] : 20;
-  const guard = live && i === 4 ? 85 : min;
-  a[i] = Math.max(guard, a[i - 1] ?? min, Math.min(a[i + 1], Math.round(v)));
+  const a = live ? draftsForFan(true)[editing].curve : current().curve;
+  if (live) {
+    a[i] = Math.max(speedMin(i), Math.min(100, Math.round(v)));
+    for (let k = i - 1; k >= 0; k--) a[k] = Math.min(a[k], a[k + 1]);
+    for (let k = i + 1; k < 5; k++) a[k] = Math.max(a[k], a[k - 1]);
+    tuneNote = "";
+    $("#tuneNote").textContent =
+      "Изменения в черновике. Для передачи создайте профили заново.";
+  } else a[i] = Math.max(a[i - 1] ?? 20, Math.min(a[i + 1], Math.round(v)));
   curve();
   draftReading();
   save();
@@ -403,6 +503,7 @@ function movePoint(i, v) {
 let drag = null;
 document.addEventListener("pointerdown", (e) => {
   if (e.target.hasAttribute("data-point")) {
+    e.preventDefault();
     drag = +e.target.dataset.point;
     $("#curve").setPointerCapture(e.pointerId);
   }
@@ -533,6 +634,7 @@ function refresh() {
     }
   }
   draftReading();
+  refreshDraftFan();
   refreshPump();
   if ($("#autoReading"))
     $("#autoReading").textContent = fresh()
@@ -680,6 +782,7 @@ function setProfile(i) {
   manualLight = false;
   if (live) {
     editing = i;
+    tuneNote = "";
     if (fanState.auto) fanState.note = "Авто управляет охлаждением";
     else if (fanState.enabled) send({ type: "fanApply", index: i });
     else fanState.note = "Вентиляторы не изменены · Подключите Fan Control";
@@ -710,8 +813,10 @@ function toggleKey(k) {
 document.addEventListener("click", (e) => {
   const b = e.target.closest("button,[data-zone]");
   if (!b) return;
+  if (b.id === "tuneDraft") return tuneDraft();
   if (b.id === "resetDraft") {
-    prefs.drafts[editing] = defaultDraft(editing);
+    draftsForFan(true)[editing] = defaultDraft(editing);
+    tuneNote = "";
     save();
     render();
     return;
@@ -757,14 +862,27 @@ document.addEventListener("click", (e) => {
   render();
 });
 document.addEventListener("input", ({ target: b }) => {
+  if (b.hasAttribute("data-speed"))
+    return movePoint(+b.dataset.speed, b.valueAsNumber);
+  if (b.id === "draftFan") {
+    draftFan = b.value;
+    tuneNote = "";
+    render();
+    return;
+  }
   if (b.id === "draftProfile") {
+    tuneNote = "";
     editing = +b.value;
     render();
     return;
   }
   const key = b.dataset.field;
   if (key) {
-    (key === "brightness" ? prefs : current())[key] = +b.value;
+    (key === "brightness"
+      ? prefs
+      : live
+        ? draftsForFan(true)[editing]
+        : current())[key] = +b.value;
     b.style.setProperty(
       "--pct",
       (100 * (b.value - b.min)) / (b.max - b.min) + "%",

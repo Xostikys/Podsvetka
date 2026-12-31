@@ -66,17 +66,24 @@ internal sealed class FanPresetBuilder
 
     internal record Draft(int[] curve, int hyst, int down);
 
-    internal static Draft[] ParseDrafts(string json)
+    internal record DraftSet(Draft[] common, Dictionary<string,Draft[]> individual, string selected)
     {
-        var drafts = JsonSerializer.Deserialize<Draft[]>(json);
-        if (drafts is not {Length: 4} || drafts.Any(d => d?.curve is not {Length: 6} ||
-            d.hyst is < 0 or > 8 || d.down is < 0 or > 20 || d.curve[0] < 40 ||
-            d.curve[4] < 85 || d.curve[5] != 100 || !d.curve.SequenceEqual(d.curve.Order())))
-            throw new InvalidDataException("Проверьте точки и задержки кривых.");
-        return drafts;
+        internal Draft[] For(string id) => individual.GetValueOrDefault(id) ?? common;
     }
 
-    internal JsonObject Build(int profile, int[] selected, Draft[] drafts)
+    internal static DraftSet ParseDrafts(string json)
+    {
+        var set = JsonSerializer.Deserialize<DraftSet>(json);
+        static bool Valid(Draft[] drafts) => drafts is {Length: 4} && drafts.All(d => d?.curve is {Length: 6} &&
+            d.hyst is >= 0 and <= 8 && d.down is >= 0 and <= 20 && d.curve[0] >= 40 &&
+            d.curve[4] >= 85 && d.curve[5] == 100 && d.curve.SequenceEqual(d.curve.Order()));
+        if (set?.individual == null || set.selected == null || !Valid(set.common) ||
+            set.individual.Any(item => !item.Key.StartsWith("/lpc/") || !Valid(item.Value)))
+            throw new InvalidDataException("Проверьте точки и задержки кривых.");
+        return set;
+    }
+
+    internal JsonObject Build(int profile, int[] selected, DraftSet drafts)
     {
         if (selected.Length == 0 || !selected.Distinct().Order().SequenceEqual(selected.Order()))
             throw new InvalidDataException();
@@ -85,15 +92,16 @@ internal sealed class FanPresetBuilder
         var curves = cfg["FanCurves"]!.AsArray();
         int[] minimum = [40, 50, 70, 40];
         int[] temperatures = profile == 2 ? [25,35,45,55,63,70] : [25,40,55,65,73,78];
-        var draft = drafts[profile];
         foreach (int i in selected)
         {
             var channel = Channels.Single(x => x.Index == i);
+            var profiles = drafts.For(channel.Fan);
+            var draft = profiles[profile];
             var control = cfg["Controls"]![i]!;
             var name = $"Podsvetka-{Names[profile]}-{i}";
             int floor = Math.Min(100, Math.Max(minimum[profile], channel.Floor + (profile == 2 ? 10 : 0)));
             var targets = draft.curve.Select((v,k) => Math.Max(floor, profile == 2
-                ? Math.Max(v,drafts[1].curve[k]) : v)).ToArray();
+                ? Math.Max(v,profiles[1].curve[k]) : v)).ToArray();
             foreach (var sensor in sources)
                 curves.Add(new JsonObject {
                     ["Name"] = name + (sensor == sources[0] ? "-CPU" : "-GPU"),
@@ -121,7 +129,7 @@ internal sealed class FanPresetBuilder
         return root;
     }
 
-    internal string[] Write(string folder, int[] selected, Draft[] drafts, Action<string[]> bind)
+    internal string[] Write(string folder, int[] selected, DraftSet drafts, Action<string[]> bind)
     {
         var prefix = "Podsvetka-" + Guid.NewGuid().ToString("N")[..10] + "-";
         var created = new List<string>();
