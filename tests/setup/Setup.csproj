@@ -8,5 +8,6 @@
   <ItemGroup>
     <Compile Include="../../Dependencies.cs" />
     <Compile Include="../../SensorSnapshot.cs" />
+    <Compile Include="../../FanAutomation.cs" />
   </ItemGroup>
 </Project>

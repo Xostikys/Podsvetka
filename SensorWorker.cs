@@ -10,7 +10,7 @@ namespace Podsvetka;
 // The optional elevated worker can only send readings. It never accepts commands.
 internal static class SensorWorker
 {
-    internal static async Task Receive(bool elevated, Action<object> send, CancellationToken token)
+    internal static async Task Receive(bool elevated, Action<JsonElement> send, CancellationToken token)
     {
         var key = Guid.NewGuid().ToString("N");
         var acl = new PipeSecurity();
@@ -53,12 +53,14 @@ internal static class SensorWorker
         {
             pipe.Connect(5000);
             using var output = new StreamWriter(pipe) { AutoFlush = true };
+            using var identity = WindowsIdentity.GetCurrent();
+            bool elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
             computer.Open();
             var timer = Stopwatch.StartNew();
             while (pipe.IsConnected)
             {
                 timer.Restart();
-                output.WriteLine(JsonSerializer.Serialize(new Sensors().Read(computer)));
+                output.WriteLine(JsonSerializer.Serialize(new Sensors().Read(computer, elevated)));
                 Thread.Sleep(Math.Max(0, 1000 - (int)timer.ElapsedMilliseconds));
             }
         }

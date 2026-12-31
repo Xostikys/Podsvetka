@@ -31,6 +31,8 @@ let prefs = preset();
 try {
   prefs = JSON.parse(localStorage.getItem("podsvetka-v1")) ?? prefs;
 } catch {}
+// Older installations shared the pump colour with the CPU block.
+prefs.colors[6] ??= prefs.colors[1];
 function save() {
   try {
     localStorage.setItem("podsvetka-v1", JSON.stringify(prefs));
@@ -88,7 +90,7 @@ function lightView() {
     ${
       page === 0
         ? `<div class="palette">${zones.map((name, i) => `<button style="background:${outputColor(i)}" data-zone="${i}" title="${name}" aria-label="${name}"></button>`).join("")}</div>
-      ${range("brightness", "Яркость", 0, 100, "%")}
+      ${range("brightness", "Общая яркость", 0, 100, "%")}
       ${live ? '<p id="rgbStatus"></p>' : ""}
       <button class="wide" data-page="2">Настроить подсветку ${icon("chevron-right", 16)}</button>`
         : ""
@@ -113,7 +115,18 @@ function paintLight() {
     lightReason() ? 0 : prefs.brightness / 100,
   );
   $(".stage").className = "stage fx" + prefs.effect;
-  all(".zone").forEach((g) => (g.style.color = outputColor(+g.dataset.zone)));
+  all(".zone").forEach((g) => {
+    const k = +g.dataset.zone;
+    g.style.color = outputColor(k);
+    const levels = live
+      ? mappedLevels(k).map(([i, j]) => rgb.levels[i][j])
+      : [];
+    g.style.setProperty(
+      "--brightness",
+      (reason ? 0 : prefs.brightness / 100) *
+        (levels.length ? Math.max(...levels) / 100 : 1),
+    );
+  });
 }
 function range(key, text, min, max, unit) {
   const v = (key === "brightness" ? prefs : current())[key];
@@ -128,20 +141,21 @@ function lighting() {
     <div class="row"><h2>Зоны RGB</h2><small>${live && rgb.enabled ? "OPENRGB" : "ПРЕДПРОСМОТР"}</small></div>
     <div class="zoneList">${zones.map((name, i) => `<button class="${zone === i ? "selected" : ""}" data-zone="${i}">${dot(outputColor(i))}${name}</button>`).join("")}</div>
     <p class="groupHint">${groupHint()}</p>
+    ${live ? groupLevels() : ""}
     <div class="row setting">${prefs.sync ? "Общий цвет" : "Цвет группы"}<input type="color" aria-label="Цвет зоны" value="${outputColor(zone)}" id="color"></div>
-    ${check("sync", "Синхронизация зон", prefs.sync)}
+    ${check("sync", "Общий цвет зон", prefs.sync)}
     <div class="row setting">Эффект<select id="fx">${effects.map((e, i) => `<option value="${i}" ${i === prefs.effect ? "selected" : ""}>${e}</option>`).join("")}</select></div>
     <p id="spectrumHint" ${prefs.effect === 2 ? "" : "hidden"}>«Спектр» заменяет выбранные цвета на устройствах Direct. Для раздельных цветов выберите «Статичный».</p>
-    ${range("brightness", "Яркость", 0, 100, "%")}
+    ${range("brightness", "Общая яркость", 0, 100, "%")}
     ${check("night", "Выключать с 23:00 до 07:00", prefs.night)}
     ${check("fullscreen", "Выключать в полном экране", prefs.fullscreen)}
   </article></div>`;
 }
 function overview() {
-  return `<div class="cards">${probes
+  return `${live ? '<div id="sensorHelp"></div>' : ""}<div class="cards">${probes
     .map(
       ([name, tag, sym, color], i) => `
-    <article style="--color:${color}"><div class="row"><span>${icon(sym, 19)}${name}</span><small>${tag}</small></div>
+    <article style="--color:${color}"><div class="row"><span>${icon(sym, 19)}${name}</span><small id="probe${i}">${tag}</small></div>
     <div class="reading"><b id="temp${i}"></b> °C</div><div class="spark"></div></article>`,
     )
     .join("")}</div>
@@ -154,7 +168,7 @@ function overview() {
         .join("")}</div>
       <div id="chart"></div>
     </article>
-    <article><div class="row"><h2>Вентиляторы</h2><button class="link" data-page="1">${live ? "Подробнее" : "Настроить"} ${icon("chevron-right", 15)}</button></div><div id="fans"></div></article>
+    <article><div class="row"><h2>Вентиляторы</h2><button class="link" data-page="1">Настроить ${icon("chevron-right", 15)}</button></div><div id="fans"></div></article>
     </div>${lightView()}</div>`;
 }
 function fans() {
@@ -215,7 +229,20 @@ function lines(i, count, w, h, low, high, id) {
 }
 function plot() {
   all(".spark").forEach((el, i) => {
-    $("#temp" + i).textContent = number(values()[i]);
+    const fallback =
+      live && fresh() && !Number.isFinite(values()[i])
+        ? i === 2
+          ? readings.board
+          : i === 3
+            ? readings.drive
+            : null
+        : null;
+    $("#temp" + i).textContent = number(values()[i] ?? fallback);
+    $("#probe" + i).textContent = Number.isFinite(fallback)
+      ? i === 2
+        ? "SYSTEM"
+        : "ДИСК"
+      : probes[i][2];
     const v = history
       .slice(-36)
       .map((row) => row[i])
@@ -379,7 +406,7 @@ function render() {
   $("#panic").title = "Все вентиляторы симуляции";
   $("#automation").innerHTML =
     icon("shield-check", 21) +
-    `<span>Автоматика<strong>${live ? "Внешнее ПО" : panic ? "100% PWM" : "Классическая"}</strong></span>`;
+    `<span>Автоматика<strong>${live ? (fanState.auto ? "Авто · " + Engine.profiles[fanState.requested] : "Внешнее ПО") : panic ? "100% PWM" : "Классическая"}</strong></span>`;
   $("#source").innerHTML =
     `<button data-page="3">${dot(live ? "#69bfff" : "#efba72")}${live ? "Этот ПК" : "Симуляция"}${icon("chevron-right", 15)}</button>`;
   $("#content").innerHTML =
@@ -398,7 +425,7 @@ function refresh() {
       ? page === 0 || page === 3
         ? sensorIssue ||
           (fresh()
-            ? "Температура CPU недоступна. Проверьте PawnIO и расширенный доступ в разделе «Телеметрия и ML»."
+            ? "Температура CPU недоступна. Проверьте доступ к датчикам и драйвер PawnIO."
             : "Проверка датчиков…")
         : ""
       : ""
@@ -414,6 +441,40 @@ function refresh() {
   ]
     .filter(Boolean)
     .join(" · ");
+  if ($("#sensorHelp")) {
+    const missing = !fresh() || values().some((t) => !Number.isFinite(t));
+    const help = $("#sensorHelp");
+    const state = missing
+      ? fresh() && readings.elevated
+        ? "admin"
+        : packages.pawn
+          ? "pawn"
+          : "setup"
+      : "";
+    if (help.dataset.state !== state) {
+      help.dataset.state = state;
+      help.innerHTML = !missing
+        ? ""
+        : `<div class="row sensorHelp"><span>${state === "admin" ? "Расширенный доступ включён. Часть датчиков недоступна." : "Для датчиков процессора, платы и дисков может понадобиться доступ Windows."}</span>${state === "admin" ? '<button class="link" data-page="1">Все показания</button>' : sensorButton()}</div>`;
+    }
+  }
+  refreshPump();
+  if ($("#autoReading"))
+    $("#autoReading").textContent = fresh()
+      ? "CPU " +
+        number(readings.temps[0]) +
+        " °C · GPU " +
+        number(readings.temps[1]) +
+        " °C"
+      : "Нет свежих температур";
+  if ($("#rawTemps"))
+    $("#rawTemps").textContent = fresh()
+      ? (readings.elevated ? "Расширенный доступ" : "Обычный доступ") +
+        "\n" +
+        (readings.temperatures || [])
+          .map((t) => t.name + " · " + number(t.value) + " °C")
+          .join("\n")
+      : "Ожидание данных";
   if ($("#fans")) $("#fans").innerHTML = fans();
   if ($("#chart")) plot();
   if ($("#duty"))
@@ -543,7 +604,8 @@ function selectZone(i) {
 function setProfile(i) {
   manualLight = false;
   if (live) {
-    if (fanState.enabled) send({ type: "fanApply", index: i });
+    if (fanState.auto) fanState.note = "Авто управляет охлаждением";
+    else if (fanState.enabled) send({ type: "fanApply", index: i });
     else fanState.note = "Вентиляторы не изменены · Подключите Fan Control";
   }
   prefs.profile = i;
@@ -650,6 +712,7 @@ host?.addEventListener("message", ({ data }) => {
     render();
   }
   if (data.type === "sensors" && live) {
+    if (!(data.temps[0] >= 1 && data.temps[0] <= 150)) data.temps[0] = null;
     readings = data;
     received = performance.now();
   }

@@ -46,7 +46,7 @@ internal sealed partial class Dashboard : Form
 
     public Dashboard()
     {
-        Text = "Podsvetka 0.3.2";
+        Text = "Podsvetka 0.3.3";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(980, 680);
@@ -138,7 +138,7 @@ internal sealed partial class Dashboard : Form
             case "rgbScan": case "rgbApply": case "rgbCheck":
                 RgbCommand(msg.GetProperty("type").GetString()!, msg);
                 break;
-            case "fanChoose": case "fanOpen": case "fanRefresh":
+            case "fanAuto": case "fanAutoStop": case "fanChoose": case "fanOpen": case "fanRefresh":
             case "fanConnect": case "fanBind": case "fanClear": case "fanApply":
                 var action = msg.GetProperty("type").GetString()!;
                 int profile = msg.GetProperty("index").GetInt32();
@@ -182,24 +182,35 @@ internal sealed partial class Dashboard : Form
             Send(new { type = "fullscreen", active });
         }
         if (!monitoring) return;
+        if (fanProfiles.Tick() is object result) Send(result);
         Send(systemLoad.Read());
     }
 
     private async void StartSensors(bool elevated)
     {
+        if (fanProfiles.StopAuto() is object stopped) Send(stopped);
         sensorSession?.Cancel();
         if (!monitoring) return;
         using var session = new CancellationTokenSource();
         sensorSession = session;
         try
         {
-            await SensorWorker.Receive(elevated, Send, session.Token);
+            await SensorWorker.Receive(elevated, reading =>
+            {
+                if (session.IsCancellationRequested) return;
+                fanProfiles.Reading(reading);
+                Send(reading);
+            }, session.Token);
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or System.ComponentModel.Win32Exception
             or InvalidOperationException or UnauthorizedAccessException or JsonException)
         {
             if (session.IsCancellationRequested) return;
-            if (elevated) { StartSensors(false); return; }
+            if (elevated) {
+                Send(new { type = "accessError" });
+                StartSensors(false);
+                return;
+            }
             Send(new { type = "sensorError", reason = "Датчики не отвечают. Проверьте PawnIO в разделе «Компоненты»." });
         }
         finally { if (sensorSession == session) sensorSession = null; }

@@ -29,6 +29,8 @@ function scanRgb() {
   send({ type: "rgbScan" });
 }
 function zoneIndex(kind, name) {
+  if (/pump|помп/i.test(name)) return 6;
+  if (kind === 2) return 3;
   if (/argb|jrainbow|add_gen|d_led|fan|header|strip|jargb/i.test(name))
     return 0;
   return { 0: 4, 1: 2, 2: 3, 3: 1, 4: 0, 15: 0 }[kind] ?? 5;
@@ -69,6 +71,28 @@ function setBinding(i, j, value) {
   render();
   rgbFrame();
 }
+function mappedLevels(k) {
+  const matches = [];
+  rgb.mappings.forEach((map, i) => {
+    if (rgb.selected[i])
+      map.forEach((binding, j) => {
+        if (binding === k) matches.push([i, j]);
+      });
+  });
+  return matches;
+}
+function groupLevels() {
+  return mappedLevels(zone)
+    .map(([i, j]) => {
+      const device = rgb.devices[i];
+      return levelSlider(
+        i,
+        j,
+        escapeHtml(device.name + " · " + device.zones[j].name),
+      );
+    })
+    .join("");
+}
 function groupHint() {
   if (!live || !rgb.devices.length) return "";
   if (prefs.sync)
@@ -105,6 +129,11 @@ function hardwareMessage(data) {
       usage = data;
       paintUsage();
       return;
+    case "accessError":
+      alert(
+        "Расширенный доступ не получен. Возвращаю обычный режим чтения датчиков.",
+      );
+      return;
     case "sensorError":
       sensorIssue = data.reason;
       return;
@@ -116,12 +145,23 @@ function hardwareMessage(data) {
       break;
     case "fans":
       fanState = data;
+      if (page !== 1) render();
       break;
     case "rgbDevices":
       retryUntil = 0;
       rgb.busy = false;
       rgb.devices = data.devices;
       rgb.mappings = bindOutputs(data.devices);
+      rgb.levels = data.devices.map((d, i) =>
+        d.zones.map((_, j) => {
+          const saved = rgb.keys[i]
+            ? prefs.outputLevels?.[rgb.keys[i]]?.[j]
+            : null;
+          return Number.isInteger(saved) && saved >= 0 && saved <= 100
+            ? saved
+            : 100;
+        }),
+      );
       rgb.selected = data.devices.map((d) => d.zones.length > 0);
       rgb.status = !rgb.devices.length
         ? "OpenRGB подключён, устройства не найдены."
@@ -192,6 +232,9 @@ function updateHardwareStatus() {
       "Оборудование Windows";
   if ($("#fanInfo"))
     $("#fanInfo").title = $("#fanInfo").textContent =
+      (fanState.auto
+        ? "Авто · запрос " + Engine.profiles[fanState.requested]
+        : "") ||
       fanState.note ||
       (fanState.enabled
         ? "Fan Control подключён"
@@ -209,6 +252,11 @@ function hardwareStrip() {
     <button data-page="2">${icon("lightbulb")}<span id="rgbInfo"></span></button>
   </div>`;
 }
+function levelSlider(i, j, title) {
+  const percent = rgb.levels[i][j];
+  return `      <label class="range outputLevel"><span class="row">Яркость · ${title}<output>${percent}%</output></span>
+      <input type="range" min="0" max="100" value="${percent}" data-level="${i}" data-index="${j}" aria-label="Яркость выхода ${i + 1}.${j + 1}" style="--pct:${percent}%" ${!rgb.selected[i] ? "disabled" : ""}></label>`;
+}
 function hardwareLights() {
   const controls = rgb.devices
     .map(
@@ -225,7 +273,8 @@ function hardwareLights() {
       <select aria-label="Зона ${i + 1}.${j + 1}" data-map="${i}" data-index="${j}" ${disabled}>
       <option value="custom" ${typeof binding === "string" ? "selected" : ""}>Свой цвет</option>
       ${zones.map((name, k) => `<option value="${k}" ${binding === k ? "selected" : ""}>${name}</option>`).join("")}</select>
-      <input type="color" aria-label="Цвет выхода ${i + 1}.${j + 1}" data-output="${i}" data-index="${j}" value="${outputColor(binding)}" ${disabled}></div>`;
+      <input type="color" aria-label="Цвет выхода ${i + 1}.${j + 1}" data-output="${i}" data-index="${j}" value="${outputColor(binding)}" ${disabled}></div>
+      ${levelSlider(i, j, "выход " + (i + 1) + "." + (j + 1))}`;
             })
             .join("")
     }
@@ -238,6 +287,7 @@ function hardwareLights() {
     ${!controls && !rgb.busy ? (packages.rgb ? '<button class="wide" id="startRgb">Запустить OpenRGB с локальным сервером</button>' : '<button class="wide" data-components>Установить OpenRGB</button>') : ""}
     <p id="lightWarn"></p>
     ${controls ? `<p>${prefs.sync ? "Для отдельных цветов отключите синхронизацию зон ниже." : "Нажмите цвет справа от выхода, чтобы задать ему свой цвет. Выберите группу в списке, чтобы вернуть связь со схемой."} Один выход управляет всеми подключёнными к нему светодиодами вместе.</p>` : ""}
+    ${controls ? "<p>Яркость каждого выхода задаётся в процентах от общей. Для полного диапазона установите общую яркость на 100%.</p>" : ""}
     ${controls || "<p>Если OpenRGB уже запущен, включите в нём SDK Server → Start Server. Проверьте обнаруженные устройства и подключение хаба.</p>"}
     ${
       controls
@@ -247,10 +297,58 @@ function hardwareLights() {
     }
   </article>`;
 }
+let pumpOpen = false;
+function pumpPanel() {
+  return `<button class="wide" id="pumpPanel" aria-expanded="${pumpOpen}">Помпа СЖО · <span id="pumpSpeed"></span></button>
+    ${
+      pumpOpen
+        ? `<label class="row setting">Датчик помпы<select id="pumpSource" aria-label="Датчик помпы"></select></label>
+    <p>Выберите подтверждённый разъём помпы по инструкции платы. Только мониторинг. Если обороты не видны, проверьте доступ к датчикам и подключение тахометра.</p>
+    <button class="link" data-zone="6">Подсветка помпы</button>`
+        : ""
+    }`;
+}
+function refreshPump() {
+  if (!$("#pumpSpeed")) return;
+  const list = fresh() ? readings.fans : [];
+  const fan = list.find((f) => f.id === prefs.pump);
+  $("#pumpSpeed").textContent = fan
+    ? number(fan.rpm) + " RPM"
+    : prefs.pump
+      ? "Нет данных"
+      : "Выбрать датчик";
+  const select = $("#pumpSource");
+  if (!select) return;
+  const keys = JSON.stringify(list.map((f) => [f.id, f.name]));
+  if (select.dataset.keys !== keys) {
+    select.dataset.keys = keys;
+    select.replaceChildren(
+      new Option("Не назначен", ""),
+      ...list.map((f) => new Option(f.name + " · " + f.id, f.id)),
+    );
+    select.value = fan?.id ?? "";
+  }
+}
+function autoPanel() {
+  const limit = fanState.threshold ?? prefs.fanLimit ?? 65;
+  const gpu = fanState.gpuOnly ?? prefs.gpuOnly ?? false;
+  const locked = fanState.auto ? "disabled" : "";
+  return `<article class="connection"><div class="row"><h2>Автоматическое охлаждение</h2><strong>${fanState.auto ? "Запрошен профиль «" + Engine.profiles[fanState.requested] + "»" : "Выключено"}</strong></div>
+    <p>При нагреве включается «Игры». После 20 секунд ниже порога на 5 °C возвращается «Баланс». Обороты внутри профилей регулирует Fan Control.</p>
+    <div class="row setting">Источник<select id="autoSource" aria-label="Источник температуры" ${locked}><option value="both">Максимум CPU и GPU</option><option value="gpu" ${gpu ? "selected" : ""}>Только GPU</option></select></div>
+    <label class="range"><span class="row">Порог усиления<output>${limit} °C</output></span><input type="range" min="45" max="75" id="autoLimit" value="${limit}" style="--pct:${((limit - 45) / 30) * 100}%" ${locked}></label>
+    <p id="autoReading"></p>
+    ${fanState.ready ? "" : "<p>Подключите Fan Control и назначьте ниже две разные проверенные кривые для «Баланс» и «Игры». Для «Игры» выберите более интенсивное охлаждение.</p>"}
+    <button class="wide" id="autoSwitch" ${!fanState.ready && !fanState.auto ? "disabled" : ""}>${fanState.auto ? "Выключить авто" : "Включить авто"}</button>
+    <p>При потере данных запрашивается «Игры» и авто отключается. Обе кривые должны защищать ПК самостоятельно. При выборе GPU охлаждение CPU должно работать независимо.</p>
+    </article>`;
+}
 function hardwareFans() {
   const options = fanState.options || [];
-  const steps = fanState.enabled
-    ? `<p>Сохраните проверенные настройки этого компьютера в Fan Control. Выберите их для профилей ниже. Изменения применяются кнопками сверху и в трее.</p>
+  const steps = fanState.auto
+    ? "<p>Для смены конфигураций выключите авто. Верхние кнопки меняют только профиль приложения.</p>"
+    : fanState.enabled
+      ? `<p>В Fan Control добавьте кривую Graph, выберите датчик температуры и назначьте кривую нужному вентилятору. Проверьте обороты. Сохраните обе конфигурации и обновите список. Изменения применяются кнопками сверху и в трее.</p>
        <button class="wide" data-fan="fanOpen">Открыть Fan Control</button>
        <button class="link" data-fan="fanRefresh">Обновить список</button>
        ${Engine.profiles
@@ -265,15 +363,15 @@ function hardwareFans() {
        </div>`,
          )
          .join("")}`
-    : `<p>Fan Control управляет оборотами. При первом запуске проверьте соответствие вентиляторов и датчиков, затем сохраните профили для этого ПК.</p>
+      : `<p>Fan Control управляет оборотами. При первом запуске проверьте соответствие вентиляторов и датчиков, затем сохраните профили для этого ПК.</p>
        ${!fanState.found ? '<button class="wide" data-components>Установить Fan Control</button>' : ""}
        <button class="wide" data-fan="fanConnect">${fanState.found ? "Подключить Fan Control" : "Выбрать установленный FanControl.exe"}</button>`;
-  return `<div class="split"><article><div class="row"><h2>Охлаждение · Fan Control</h2>
-    ${fanState.enabled ? '<button class="link" data-fan="fanConnect">Отключить</button>' : ""}</div>
+  return `${autoPanel()}<div class="split"><article><div class="row"><h2>Охлаждение · Fan Control</h2>
+    ${fanState.enabled && !fanState.auto ? '<button class="link" data-fan="fanConnect">Отключить</button>' : ""}</div>
     ${fanState.note ? `<p>${escapeHtml(fanState.note)}</p>` : ""}${steps}
     <p>Не отключайте помпу СЖО. Fan Control продолжает работу после отключения связи. Кривые симуляции не передаются.</p>
-    </article><article><h2>Обороты вентиляторов</h2><p>Данные встроенной библиотеки LibreHardwareMonitor. Некоторые датчики требуют драйвер PawnIO и разрешение Windows.</p><div id="fans"></div>
-    ${sensorButton()}</article></div>`;
+    </article><article><h2>Обороты вентиляторов</h2>${pumpPanel()}<p>Данные встроенной библиотеки LibreHardwareMonitor. Некоторые датчики требуют драйвер PawnIO и разрешение Windows.</p><div id="fans"></div>
+    ${sensorButton()}<h2>Все температуры</h2><p id="rawTemps"></p></article></div>`;
 }
 function sensorButton() {
   return packages.pawn
@@ -294,7 +392,9 @@ function rgbFrame() {
   }
   const level = lightReason() ? 0 : prefs.brightness / 100;
   const outputs = rgb.mappings.map((map, i) =>
-    rgb.selected[i] ? map.map(outputColor) : [],
+    rgb.selected[i]
+      ? map.map((binding, j) => [outputColor(binding), rgb.levels[i][j]])
+      : [],
   );
   const key = JSON.stringify([level, prefs.effect, outputs]);
   const verify = rgb.key !== key;
@@ -311,7 +411,7 @@ function rgbFrame() {
     prefs.effect === 1
       ? level * (0.56 + 0.44 * Math.cos((now * Math.PI) / 3000))
       : level;
-  const encode = (hex, animated) => {
+  const encode = ([hex, percent], animated) => {
     const v = parseInt(hex.slice(1), 16);
     const channels = [v >> 16, (v >> 8) & 255, v & 255];
     return channels.reduce((color, value, i) => {
@@ -320,13 +420,17 @@ function rgbFrame() {
           ? 127.5 *
             (1 + Math.cos((now * Math.PI) / 4000 - (i * 2 * Math.PI) / 3))
           : value;
-      return color * 256 + Math.round(component * (animated ? scale : level));
+      return (
+        color * 256 +
+        Math.round((component * (animated ? scale : level) * percent) / 100)
+      );
     }, 0);
   };
   rgb.busy = true;
   rgb.key = key;
   rgb.verifying = verify;
-  rgb.dark = level === 0;
+  rgb.dark =
+    level === 0 || outputs.every((map) => map.every(([, pct]) => !pct));
   rgb.checked = now;
   send({
     type: "rgbApply",
@@ -344,6 +448,16 @@ function checkRgb(now) {
 document.addEventListener("click", (e) => {
   const button = e.target.closest("button");
   if (!button || !live) return;
+  if (button.id === "pumpPanel") {
+    pumpOpen = !pumpOpen;
+    render();
+  }
+  if (button.id === "autoSwitch")
+    send({
+      type: fanState.auto ? "fanAutoStop" : "fanAuto",
+      index: +($("#autoSource").value === "gpu"),
+      choice: $("#autoLimit").value,
+    });
   if (button.hasAttribute("data-components")) send({ type: "components" });
   if (button.hasAttribute("data-sensors")) send({ type: "sensorAccess" });
   if (button.id === "startRgb") {
@@ -365,6 +479,14 @@ document.addEventListener("click", (e) => {
               .map((p) => p[1])
               .join(", ")
           : "—"),
+      ...(fresh()
+        ? [
+            readings.elevated ? "Расширенный доступ" : "Обычный доступ",
+            ...(readings.temperatures || []).map(
+              (t) => t.id + " " + t.name + " " + t.value + " °C",
+            ),
+          ]
+        : []),
       "Датчиков RPM: " + (fresh() ? readings.fans.length : 0),
       "Fan Control: " +
         (fanState.enabled
@@ -412,8 +534,47 @@ document.addEventListener("click", (e) => {
     rgbFrame();
   }
 });
+document.addEventListener("input", ({ target }) => {
+  if (live && target.id === "autoLimit") {
+    prefs.fanLimit = target.valueAsNumber;
+    target.style.setProperty("--pct", ((prefs.fanLimit - 45) / 30) * 100 + "%");
+    target.parentNode.querySelector("output").textContent =
+      prefs.fanLimit + " °C";
+    save();
+    return;
+  }
+  if (!live || !target.hasAttribute("data-level")) return;
+  const i = +target.dataset.level,
+    j = +target.dataset.index;
+  if (!rgb.selected[i]) return;
+  const value = target.valueAsNumber;
+  rgb.levels[i][j] = value;
+  all(`[data-level="${i}"][data-index="${j}"]`).forEach((control) => {
+    control.value = value;
+    control.style.setProperty("--pct", value + "%");
+    control.parentNode.querySelector("output").textContent = value + "%";
+  });
+  paintLight();
+  if (rgb.keys[i]) {
+    prefs.outputLevels ??= {};
+    prefs.outputLevels[rgb.keys[i]] = rgb.levels[i];
+    save();
+  }
+  rgbFrame();
+});
 document.addEventListener("change", ({ target }) => {
   const d = target.dataset;
+  if (live && target.id === "pumpSource") {
+    prefs.pump = target.value;
+    save();
+    refreshPump();
+    return;
+  }
+  if (live && target.id === "autoSource") {
+    prefs.gpuOnly = target.value === "gpu";
+    save();
+    return;
+  }
   if (live && "choice" in d) {
     const file = fanState.options?.[target.value];
     send({

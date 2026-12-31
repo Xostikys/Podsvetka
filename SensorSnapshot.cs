@@ -6,10 +6,23 @@ internal sealed partial class Sensors
     private readonly Dictionary<string, float> metrics = new();
     private readonly List<object> fans = new();
 
-    internal object Snapshot() => new { type = "sensors", temps, fans, metrics, source = "lhm" };
+    private readonly List<object> temperatures = new();
+    private float? board;
+    private float? drive;
 
-    internal void Add(string id, string name, string type, float value)
+    internal object Snapshot(bool elevated = false) => new
     {
+        type = "sensors", temps, fans, metrics, temperatures, elevated, board, drive, source = "lhm"
+    };
+
+    internal void Add(string id, string name, string type, float value, string hardware = "")
+    {
+        if (!float.IsFinite(value)) return;
+        if (type == "Temperature")
+        {
+            if (value is < 1 or > 150) return;
+            temperatures.Add(new { id, name, value });
+        }
         if (type == "Fan")
         {
             if (value >= 0) fans.Add(new { id, name, rpm = value });
@@ -33,17 +46,19 @@ internal sealed partial class Sensors
         if (field != null && (!metrics.TryGetValue(field, out float max) || value > max))
             metrics[field] = value;
         if (type != "Temperature") return;
+        if (hardware == "Storage") drive = Math.Max(drive ?? value, value);
+        if (hardware is "Motherboard" or "SuperIO" or "EmbeddedController" &&
+            key is "motherboard" or "system" or "system 1" or "mainboard")
+            board = Math.Max(board ?? value, value);
         int index = key switch
         {
-            "cpu package" or "core (tctl/tdie)" or "core (tdie)" or "cpu (tctl/tdie)" => 0,
+            "cpu package" or "core (tctl/tdie)" or "core (tdie)" or "core (tctl)" or "cpu (tdie)" or "cpu package (node 0)" or "cpu (tctl/tdie)" => 0,
             "gpu core" or "gpu temperature" => 1,
-            "vrm" or "vrm mosfet" or "vrm mos temperature" or "vrm mos" or "cpu vrm" or "mos" => 2,
+            "vrm" or "vrm mosfet" or "vrm mos temperature" or "vrm mos" or "cpu vrm" or "vrm mosfet temperature" or "vrm mosfet #1" or "mos" => 2,
             _ when id.StartsWith("/nvme/") || id.StartsWith("/ssd/") => 3,
             _ => -1
         };
-        // Zero from an inaccessible CPU sensor is not a valid idle reading.
-        if (index == 0 && value <= 0) return;
-        if (index >= 0 && value is >= -40 and <= 150)
+        if (index >= 0)
             temps[index] = Math.Max(temps[index] ?? value, value);
     }
 }

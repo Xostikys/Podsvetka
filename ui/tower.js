@@ -6,6 +6,7 @@ const zones = [
   "Видеокарта",
   "Материнская плата",
   "Периферия",
+  "Помпа СЖО",
 ];
 function tower() {
   const repeat = (n, fn) => Array.from({ length: n }, (_, i) => fn(i)).join("");
@@ -51,7 +52,11 @@ function tower() {
       ${zone(
         1,
         `<rect x="80" y="59" width="47" height="51" rx="9" fill="#131621"/>
-        <circle cx="103" cy="84" r="19" fill="url(#metal)" stroke="currentColor" class="led glow" stroke-width="3"/>
+        `,
+      )}
+      ${zone(
+        6,
+        `<circle cx="103" cy="84" r="19" fill="url(#metal)" stroke="currentColor" class="led glow" stroke-width="3"/>
         <path d="M95 87L103 74L111 87H106L103 82L100 87Z" fill="currentColor" stroke="none" class="led"/>`,
       )}
       ${zone(

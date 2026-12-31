@@ -4,10 +4,10 @@ namespace Podsvetka;
 
 internal sealed partial class Sensors
 {
-    internal object Read(Computer computer)
+    internal object Read(Computer computer, bool elevated)
     {
         foreach (var hardware in computer.Hardware) Collect(hardware);
-        return Snapshot();
+        return Snapshot(elevated);
     }
 
     private void Collect(IHardware hardware)
@@ -17,7 +17,7 @@ internal sealed partial class Sensors
             hardware.Update();
             foreach (var sensor in hardware.Sensors)
                 if (sensor.Value is float value && float.IsFinite(value))
-                    Add(sensor.Identifier.ToString(), sensor.Name, sensor.SensorType.ToString(), value);
+                    Add(sensor.Identifier.ToString(), sensor.Name, sensor.SensorType.ToString(), value, hardware.HardwareType.ToString());
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

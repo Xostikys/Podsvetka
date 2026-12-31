@@ -834,3 +834,24 @@ p + h2 {
 .groupHint:empty {
   display: none;
 }
+.rgbDevice .outputLevel {
+  display: block;
+  margin: 4px 0 16px 24px;
+}
+.outputLevel .row {
+  padding: 0;
+}
+.sensorHelp {
+  gap: 12px;
+  margin-bottom: 16px;
+  color: var(--muted);
+}
+.sensorHelp .wide {
+  width: auto;
+  margin: 0;
+  flex-shrink: 0;
+}
+#rawTemps {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
